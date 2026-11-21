@@ -1,4 +1,4 @@
-import { JsonRpcProvider } from 'ethers';
+import { JsonRpcProvider, formatEther } from 'ethers';
 
 export interface ExplorerStats {
   chainName: string;
@@ -79,6 +79,16 @@ export interface AddressDetail {
   isContract: boolean;
   verifiedContract: VerifiedContractSummary | null;
   transactions: ExplorerTransaction[];
+}
+
+export interface BalanceHistoryPoint {
+  dateLabel: string;
+  fullDate: string;
+  timestamp: number;
+  blockNumber: number | null;
+  balanceWei: string;
+  balanceTata: number;
+  source: 'archive-rpc' | 'tx-derived' | 'pre-genesis';
 }
 
 export interface ValidatorRecord {
@@ -285,6 +295,135 @@ export class TataExplorerClient {
         transactions: [],
       };
     }
+  }
+
+  async getAddressBalanceHistory(
+    address: string,
+    currentBalanceWei: string,
+    transactions: ExplorerTransaction[],
+    days = 7
+  ): Promise<BalanceHistoryPoint[]> {
+    const provider = this.getRpcProvider();
+    const normalizedAddr = address.toLowerCase();
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    const reconstructBalanceAt = (targetTs: number): bigint => {
+      let bal = BigInt(currentBalanceWei || '0');
+      for (const tx of transactions) {
+        const txTs = Number(tx.timestamp ?? 0);
+        if (!txTs || txTs <= targetTs) continue;
+        const fromMatch = tx.from_address?.toLowerCase() === normalizedAddr;
+        const toMatch = tx.to_address?.toLowerCase() === normalizedAddr;
+        const value = BigInt(tx.value_wei || '0');
+        const gasFee = BigInt(tx.gas_used || '0') * BigInt(tx.effective_gas_price || '0');
+        if (fromMatch) {
+          bal += gasFee;
+          if (tx.status === 1) bal += value;
+        }
+        if (toMatch && tx.status === 1) {
+          bal -= value;
+        }
+      }
+      return bal < 0n ? 0n : bal;
+    };
+
+    const [latestBlock, genesisBlock] = await Promise.all([
+      provider.getBlock('latest').catch(() => null),
+      provider.getBlock(0).catch(() => null),
+    ]);
+
+    const latestNum = latestBlock?.number ?? null;
+    const latestTs = latestBlock?.timestamp ?? nowSec;
+    const genesisTs = genesisBlock?.timestamp ?? latestTs;
+    const avgBlockSec =
+      latestNum !== null && latestNum > 0 && latestTs > genesisTs
+        ? (latestTs - genesisTs) / latestNum
+        : 12;
+
+    const offsets = Array.from({ length: days }, (_, idx) => days - 1 - idx);
+
+    return Promise.all(
+      offsets.map(async (offset): Promise<BalanceHistoryPoint> => {
+        const targetTs = offset === 0 ? latestTs : nowSec - offset * 86400;
+        const dateObj = new Date(targetTs * 1000);
+        const dateLabel =
+          offset === 0
+            ? 'Today'
+            : dateObj.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+        const fullDate = dateObj.toLocaleDateString(undefined, {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+        });
+
+        if (offset === 0) {
+          const weiStr = currentBalanceWei || '0';
+          return {
+            dateLabel,
+            fullDate,
+            timestamp: targetTs,
+            blockNumber: latestNum,
+            balanceWei: weiStr,
+            balanceTata: Number(formatEther(BigInt(weiStr))),
+            source: latestNum !== null ? 'archive-rpc' : 'tx-derived',
+          };
+        }
+
+        if (latestNum === null) {
+          const bal = reconstructBalanceAt(targetTs);
+          return {
+            dateLabel,
+            fullDate,
+            timestamp: targetTs,
+            blockNumber: null,
+            balanceWei: bal.toString(),
+            balanceTata: Number(formatEther(bal)),
+            source: 'tx-derived',
+          };
+        }
+
+        if (targetTs < genesisTs) {
+          return {
+            dateLabel,
+            fullDate,
+            timestamp: targetTs,
+            blockNumber: null,
+            balanceWei: '0',
+            balanceTata: 0,
+            source: 'pre-genesis',
+          };
+        }
+
+        const estBlock = Math.max(
+          0,
+          Math.min(latestNum, Math.round((targetTs - genesisTs) / avgBlockSec))
+        );
+
+        try {
+          const historicalBal = await provider.getBalance(normalizedAddr, estBlock);
+          return {
+            dateLabel,
+            fullDate,
+            timestamp: targetTs,
+            blockNumber: estBlock,
+            balanceWei: historicalBal.toString(),
+            balanceTata: Number(formatEther(historicalBal)),
+            source: 'archive-rpc',
+          };
+        } catch {
+          const bal = reconstructBalanceAt(targetTs);
+          return {
+            dateLabel,
+            fullDate,
+            timestamp: targetTs,
+            blockNumber: estBlock,
+            balanceWei: bal.toString(),
+            balanceTata: Number(formatEther(bal)),
+            source: 'tx-derived',
+          };
+        }
+      })
+    );
   }
 
   async getContracts(): Promise<VerifiedContractSummary[]> {

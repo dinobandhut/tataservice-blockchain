@@ -129,7 +129,8 @@ export function useMetaMask(rpcUrl: string) {
           : 0;
       if (code === 4902 || code === -32603) {
         try {
-          const explorerUrl = typeof window !== 'undefined' ? window.location.origin : 'https://explorer.tataservice.network';
+          const explorerUrl = typeof window !== 'undefined' ? window.location.origin : 'https://exploretata.duckdns.org';
+          const iconUrl = `${explorerUrl}/assets/aistudio/file_00000000b0d48211bd321918d4c74cac_577a30c0.png`;
           await window.ethereum.request({
             method: 'wallet_addEthereumChain',
             params: [
@@ -139,6 +140,7 @@ export function useMetaMask(rpcUrl: string) {
                 nativeCurrency: TATA_CHAIN_CONFIG.nativeCurrency,
                 rpcUrls: [rpcUrl],
                 blockExplorerUrls: [explorerUrl],
+                iconUrls: [iconUrl],
               },
             ],
           });

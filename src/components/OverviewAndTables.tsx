@@ -1,14 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BrowserProvider, parseEther } from 'ethers';
-import { ArrowLeft, ArrowUpRight, Copy, Check } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Copy, Check, QrCode } from 'lucide-react';
 import {
   AddressDetail,
   ExplorerBlock,
   ExplorerLog,
   ExplorerStats,
   ExplorerTransaction,
+  TataExplorerClient,
 } from '../services/explorerClient';
 import { formatGwei, formatTata, formatUnixTimestamp, shortHash } from './Formatters';
+import { AddressQrCard } from './AddressQrCard';
+import { AddressBalanceChart } from './AddressBalanceChart';
 
 interface NavCallbacks {
   onSelectBlock: (id: string) => void;
@@ -656,6 +659,7 @@ export function TransactionDetailView({
 }
 
 export function AddressDetailView({
+  client,
   detail,
   walletAccount,
   isTataNetwork,
@@ -664,6 +668,7 @@ export function AddressDetailView({
   onSelectAddress,
   onRefresh,
 }: {
+  client: TataExplorerClient;
   detail: AddressDetail;
   walletAccount: string | null;
   isTataNetwork: boolean;
@@ -676,6 +681,11 @@ export function AddressDetailView({
   const [amountTata, setAmountTata] = useState('');
   const [sending, setSending] = useState(false);
   const [txStatus, setTxStatus] = useState<string | null>(null);
+  const [showQr, setShowQr] = useState(true);
+
+  useEffect(() => {
+    setRecipient(detail.address);
+  }, [detail.address]);
 
   const handleSendTata = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -718,32 +728,58 @@ export function AddressDetailView({
             </div>
             <h1 className="mt-1 text-lg font-mono font-semibold text-slate-900 break-all">{detail.address}</h1>
           </div>
-          <CopyButton value={detail.address} />
+          <div className="flex items-center gap-2 shrink-0">
+            <CopyButton value={detail.address} />
+            <button
+              type="button"
+              onClick={() => setShowQr((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
+                showQr
+                  ? 'text-teal-800 bg-teal-50 border-teal-200 hover:bg-teal-100'
+                  : 'text-slate-600 bg-white border-slate-200 hover:text-slate-900'
+              }`}
+              aria-expanded={showQr}
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>{showQr ? 'Hide QR' : 'Show QR'}</span>
+            </button>
+          </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div>
-            <div className="text-xs text-slate-500">Native TATA Balance</div>
-            <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
-              {formatTata(detail.balanceWei, 6)}
+        <div className={`mt-5 grid grid-cols-1 gap-6 ${showQr ? 'lg:grid-cols-12 items-start' : ''}`}>
+          <div className={`grid grid-cols-1 sm:grid-cols-3 gap-6 ${showQr ? 'lg:col-span-8' : ''}`}>
+            <div>
+              <div className="text-xs text-slate-500">Native TATA Balance</div>
+              <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
+                {formatTata(detail.balanceWei, 6)}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-500">Nonce / Outgoing Txs</div>
+              <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">{detail.txCount}</div>
+            </div>
+            <div>
+              <div className="text-xs text-slate-500">Contract Verification</div>
+              <div className="mt-1 text-sm font-medium text-slate-800">
+                {detail.verifiedContract
+                  ? `Verified (${detail.verifiedContract.name})`
+                  : detail.isContract
+                    ? 'Unverified Bytecode'
+                    : 'Standard Wallet Account'}
+              </div>
             </div>
           </div>
-          <div>
-            <div className="text-xs text-slate-500">Nonce / Outgoing Txs</div>
-            <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">{detail.txCount}</div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-500">Contract Verification</div>
-            <div className="mt-1 text-sm font-medium text-slate-800">
-              {detail.verifiedContract
-                ? `Verified (${detail.verifiedContract.name})`
-                : detail.isContract
-                  ? 'Unverified Bytecode'
-                  : 'Standard Wallet Account'}
+
+          {showQr && (
+            <div className="lg:col-span-4">
+              <AddressQrCard address={detail.address} isContract={detail.isContract} />
             </div>
-          </div>
+          )}
         </div>
       </div>
+
+      {/* 7-Day Historical Balance Chart */}
+      <AddressBalanceChart client={client} detail={detail} />
 
       {/* Real MetaMask Native Transfer Form */}
       <div className="bg-white border border-slate-200 rounded-lg p-6">

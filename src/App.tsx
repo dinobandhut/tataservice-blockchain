@@ -126,13 +126,18 @@ export default function App() {
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="bg-white border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text element wordmark */}
+          {/* Zone 1: Brand mark + wordmark */}
           <button
             type="button"
             onClick={() => setRoute({ view: 'overview' })}
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
-            Tata Explorer
+            <img
+              src="/assets/aistudio/file_00000000b0d48211bd321918d4c74cac_577a30c0.png"
+              alt="TataService Blockchain"
+              className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+            />
+            <span>Tata Explorer</span>
           </button>
 
           {/* Zone 2: 5 concise single-line nav links */}
@@ -343,6 +348,7 @@ export default function App() {
 
         {route.view === 'address' && addressDetail && (
           <AddressDetailView
+            client={client}
             detail={addressDetail}
             walletAccount={wallet.account}
             isTataNetwork={wallet.isTataNetwork}
@@ -386,8 +392,15 @@ export default function App() {
       {/* Clean Minimal Footer */}
       <footer className="bg-white border-t border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-          <div>
-            {TATA_CHAIN_CONFIG.chainName} · Chain ID {TATA_CHAIN_CONFIG.chainIdDecimal} · Symbol {TATA_CHAIN_CONFIG.nativeCurrency.symbol}
+          <div className="inline-flex items-center gap-2">
+            <img
+              src="/assets/aistudio/file_00000000b0d48211bd321918d4c74cac_577a30c0.png"
+              alt="TataService Blockchain"
+              className="w-5 h-5 rounded-full object-cover border border-slate-200 shrink-0"
+            />
+            <span>
+              {TATA_CHAIN_CONFIG.chainName} · Chain ID {TATA_CHAIN_CONFIG.chainIdDecimal} · Symbol {TATA_CHAIN_CONFIG.nativeCurrency.symbol}
+            </span>
           </div>
           <div className="font-mono">Total Genesis Supply: {TATA_CHAIN_CONFIG.totalSupplyTata} TATA</div>
         </div>
