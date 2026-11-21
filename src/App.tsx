@@ -133,7 +133,7 @@ export default function App() {
             className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
             <img
-              src="/assets/aistudio/file_00000000b0d48211bd321918d4c74cac_577a30c0.png"
+              src={TATA_CHAIN_CONFIG.logoUrl}
               alt="TataService Blockchain"
               className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
             />
@@ -212,9 +212,14 @@ export default function App() {
             <button
               type="button"
               onClick={() => void wallet.addOrSwitchTataChain()}
-              className="px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md whitespace-nowrap"
             >
-              {wallet.isTataNetwork ? 'MetaMask: Chain 810161 Active' : 'Add TATA to MetaMask'}
+              <img
+                src={TATA_CHAIN_CONFIG.logoUrl}
+                alt="TATA"
+                className="w-4 h-4 rounded-full object-cover shrink-0"
+              />
+              <span>{wallet.isTataNetwork ? 'MetaMask: Chain 810161 Active' : 'Add TATA to MetaMask'}</span>
             </button>
             <button
               type="button"
@@ -394,7 +399,7 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <div className="inline-flex items-center gap-2">
             <img
-              src="/assets/aistudio/file_00000000b0d48211bd321918d4c74cac_577a30c0.png"
+              src={TATA_CHAIN_CONFIG.logoUrl}
               alt="TataService Blockchain"
               className="w-5 h-5 rounded-full object-cover border border-slate-200 shrink-0"
             />

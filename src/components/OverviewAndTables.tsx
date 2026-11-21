@@ -10,6 +10,7 @@ import {
   TataExplorerClient,
 } from '../services/explorerClient';
 import { formatGwei, formatTata, formatUnixTimestamp, shortHash } from './Formatters';
+import { TATA_CHAIN_CONFIG } from '../config/chain';
 import { AddressQrCard } from './AddressQrCard';
 import { AddressBalanceChart } from './AddressBalanceChart';
 
@@ -86,21 +87,28 @@ export function OverviewSection({
 } & NavCallbacks) {
   return (
     <div className="space-y-8">
-      <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-slate-200 pb-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">TataService Blockchain Explorer</h1>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>Chain ID 810161</span>
-            <span aria-hidden="true">·</span>
-            <span>Native Coin TATA</span>
-            <span aria-hidden="true">·</span>
-            <span>Fixed Cap 1,000,000,000 TATA</span>
-            {stats && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>Source: {stats.source === 'indexer-api' ? 'PostgreSQL Indexer' : 'Direct JSON-RPC'}</span>
-              </>
-            )}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
+        <div className="flex items-center gap-3.5">
+          <img
+            src={TATA_CHAIN_CONFIG.logoUrl}
+            alt="TATA Token Logo"
+            className="w-11 h-11 rounded-full object-cover border border-slate-200 shrink-0"
+          />
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">TataService Blockchain Explorer</h1>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span>Chain ID 810161</span>
+              <span aria-hidden="true">·</span>
+              <span>Native Coin TATA</span>
+              <span aria-hidden="true">·</span>
+              <span>Fixed Cap 1,000,000,000 TATA</span>
+              {stats && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Source: {stats.source === 'indexer-api' ? 'PostgreSQL Indexer' : 'Direct JSON-RPC'}</span>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -750,8 +758,15 @@ export function AddressDetailView({
           <div className={`grid grid-cols-1 sm:grid-cols-3 gap-6 ${showQr ? 'lg:col-span-8' : ''}`}>
             <div>
               <div className="text-xs text-slate-500">Native TATA Balance</div>
-              <div className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
-                {formatTata(detail.balanceWei, 6)}
+              <div className="mt-1.5 flex items-center gap-2">
+                <img
+                  src={TATA_CHAIN_CONFIG.logoUrl}
+                  alt="TATA"
+                  className="w-6 h-6 rounded-full object-cover border border-slate-200 shrink-0"
+                />
+                <span className="text-xl font-semibold font-mono tabular-nums text-slate-900">
+                  {formatTata(detail.balanceWei, 6)}
+                </span>
               </div>
             </div>
             <div>

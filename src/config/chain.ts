@@ -2,6 +2,7 @@ export const TATA_CHAIN_CONFIG = {
   chainIdDecimal: 810161,
   chainIdHex: '0xc5c71',
   chainName: 'TataService Blockchain',
+  logoUrl: '/assets/aistudio/file_00000000b0d48211bd321918d4c74cac_577a30c0.png',
   nativeCurrency: {
     name: 'TATA',
     symbol: 'TATA',

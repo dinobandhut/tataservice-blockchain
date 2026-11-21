@@ -122,6 +122,11 @@ export function AddressQrCard({ address, isContract = false }: AddressQrCardProp
     <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
         <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+          <img
+            src={TATA_CHAIN_CONFIG.logoUrl}
+            alt="TATA"
+            className="w-4 h-4 rounded-full object-cover shrink-0"
+          />
           <QrCode className="w-4 h-4 text-teal-700" />
           <span>Scan &amp; Share Address</span>
         </div>

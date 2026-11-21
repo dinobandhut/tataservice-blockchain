@@ -10,6 +10,7 @@ import {
 } from 'recharts';
 import { TrendingDown, TrendingUp, Minus } from 'lucide-react';
 import { AddressDetail, BalanceHistoryPoint, TataExplorerClient } from '../services/explorerClient';
+import { TATA_CHAIN_CONFIG } from '../config/chain';
 import { formatTata } from './Formatters';
 
 interface AddressBalanceChartProps {
@@ -123,11 +124,18 @@ export function AddressBalanceChart({ client, detail }: AddressBalanceChartProps
   return (
     <div className="bg-white border border-slate-200 rounded-lg p-6">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div>
-          <h2 className="text-base font-semibold text-slate-900">7-Day Balance Trend</h2>
-          <p className="text-xs text-slate-500">
-            Daily historical TATA holdings from on-chain state
-          </p>
+        <div className="flex items-center gap-2.5">
+          <img
+            src={TATA_CHAIN_CONFIG.logoUrl}
+            alt="TATA"
+            className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0"
+          />
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">7-Day Balance Trend</h2>
+            <p className="text-xs text-slate-500">
+              Daily historical TATA holdings from on-chain state
+            </p>
+          </div>
         </div>
 
         {!loading && history.length > 0 && (
