@@ -6,6 +6,7 @@ import {
   VerifiedContractSummary,
 } from '../services/explorerClient';
 import { formatGweiBalanceAsTata, shortHash } from './Formatters';
+import { TATA_CHAIN_CONFIG } from '../config/chain';
 
 const STAKING_POOL_ABI = [
   'function totalManagedAssets() view returns (uint256)',
@@ -469,11 +470,18 @@ export function ValidatorsView({
 
       {/* On-Chain TataStakingPool Delegation Panel */}
       <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
-        <div>
-          <h2 className="text-base font-semibold text-slate-900">TataStakingPool Delegation Portal</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Enter your deployed TataStakingPool contract address to inspect real pool reserves and delegate native TATA via MetaMask.
-          </p>
+        <div className="flex items-center gap-2.5">
+          <img
+            src={TATA_CHAIN_CONFIG.logoUrl}
+            alt="TATA"
+            className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0"
+          />
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">TataStakingPool Delegation Portal</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Enter your deployed TataStakingPool contract address to inspect real pool reserves and delegate native TATA via MetaMask.
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-3 items-end">

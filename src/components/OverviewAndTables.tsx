@@ -150,8 +150,13 @@ export function OverviewSection({
           <div className="mt-2 text-2xl font-semibold font-mono tabular-nums text-slate-900">
             {loading ? '...' : stats ? stats.activeValidators.toLocaleString() : '—'}
           </div>
-          <div className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
-            Supply Cap: 1,000,000,000 TATA
+          <div className="mt-1 inline-flex items-center gap-1.5 text-xs text-slate-500 font-mono tabular-nums">
+            <img
+              src={TATA_CHAIN_CONFIG.logoUrl}
+              alt="TATA"
+              className="w-3.5 h-3.5 rounded-full object-cover shrink-0"
+            />
+            <span>Supply Cap: 1,000,000,000 TATA</span>
           </div>
         </div>
       </div>
@@ -620,7 +625,14 @@ export function TransactionDetailView({
           </div>
           <div className="py-3 grid grid-cols-1 md:grid-cols-4 gap-2">
             <dt className="text-slate-500 font-medium">Value</dt>
-            <dd className="md:col-span-3 font-mono text-xs font-semibold text-slate-900">{formatTata(tx.value_wei, 8)}</dd>
+            <dd className="md:col-span-3 font-mono text-xs font-semibold text-slate-900 inline-flex items-center gap-1.5">
+              <img
+                src={TATA_CHAIN_CONFIG.logoUrl}
+                alt="TATA"
+                className="w-4 h-4 rounded-full object-cover shrink-0"
+              />
+              <span>{formatTata(tx.value_wei, 8)}</span>
+            </dd>
           </div>
           <div className="py-3 grid grid-cols-1 md:grid-cols-4 gap-2">
             <dt className="text-slate-500 font-medium">Gas Used / Effective Price</dt>
@@ -798,7 +810,14 @@ export function AddressDetailView({
 
       {/* Real MetaMask Native Transfer Form */}
       <div className="bg-white border border-slate-200 rounded-lg p-6">
-        <h2 className="text-base font-semibold text-slate-900 mb-1">Send Native TATA via MetaMask</h2>
+        <div className="flex items-center gap-2 mb-1">
+          <img
+            src={TATA_CHAIN_CONFIG.logoUrl}
+            alt="TATA"
+            className="w-5 h-5 rounded-full object-cover shrink-0"
+          />
+          <h2 className="text-base font-semibold text-slate-900">Send Native TATA via MetaMask</h2>
+        </div>
         <p className="text-xs text-slate-500 mb-4">
           Signs and broadcasts a real EIP-1559 native coin transaction through your MetaMask wallet (Chain ID 810161).
         </p>
