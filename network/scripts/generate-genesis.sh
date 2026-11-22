@@ -78,13 +78,18 @@ genesis.timestamp = "0x" + ts.toString(16);
 const eip4788Addr = "0x000F3df6D732807Ef1319fB7B8bB8522d0Beac02";
 const eip4788 = genesis.alloc[eip4788Addr];
 genesis.alloc = {
-  [eip4788Addr]: eip4788,
-  [process.env.TATA_STAKING_REWARDS_ADDR]: { balance: "0x" + stakingRewards.toString(16) },
-  [process.env.TATA_ECOSYSTEM_ADDR]: { balance: "0x" + ecosystem.toString(16) },
-  [process.env.TATA_TREASURY_ADDR]: { balance: "0x" + treasury.toString(16) },
-  [process.env.TATA_LIQUIDITY_ADDR]: { balance: "0x" + liquidity.toString(16) },
-  [process.env.TATA_VALIDATOR_OPS_ADDR]: { balance: "0x" + ops.toString(16) }
+  [eip4788Addr]: eip4788
 };
+const addAlloc = (addr, amount) => {
+  const key = addr.toLowerCase();
+  const prev = genesis.alloc[key] ? BigInt(genesis.alloc[key].balance || "0x0") : 0n;
+  genesis.alloc[key] = { balance: "0x" + (prev + amount).toString(16) };
+};
+addAlloc(process.env.TATA_STAKING_REWARDS_ADDR, stakingRewards);
+addAlloc(process.env.TATA_ECOSYSTEM_ADDR, ecosystem);
+addAlloc(process.env.TATA_TREASURY_ADDR, treasury);
+addAlloc(process.env.TATA_LIQUIDITY_ADDR, liquidity);
+addAlloc(process.env.TATA_VALIDATOR_OPS_ADDR, ops);
 
 fs.writeFileSync(genesisPath, JSON.stringify(genesis, null, 2) + "\n");
 console.log("Updated genesis.json timestamp=" + genesis.timestamp + " beaconStakeTATA=" + (beaconStake / WEI).toString());
