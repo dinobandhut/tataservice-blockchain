@@ -11,6 +11,7 @@ import {
 } from '../services/explorerClient';
 import { formatGwei, formatTata, formatUnixTimestamp, shortHash } from './Formatters';
 import { TATA_CHAIN_CONFIG } from '../config/chain';
+import { EthereumProvider } from '../hooks/useMetaMask';
 import { AddressQrCard } from './AddressQrCard';
 import { AddressBalanceChart } from './AddressBalanceChart';
 
@@ -682,7 +683,10 @@ export function AddressDetailView({
   client,
   detail,
   walletAccount,
+  activeProvider,
+  isReadOnly,
   isTataNetwork,
+  onOpenWalletModal,
   onSelectTx,
   onSelectBlock,
   onSelectAddress,
@@ -691,7 +695,10 @@ export function AddressDetailView({
   client: TataExplorerClient;
   detail: AddressDetail;
   walletAccount: string | null;
+  activeProvider: EthereumProvider | null;
+  isReadOnly: boolean;
   isTataNetwork: boolean;
+  onOpenWalletModal: () => void;
   onSelectTx: (hash: string) => void;
   onSelectBlock: (num: string) => void;
   onSelectAddress: (addr: string) => void;
@@ -709,18 +716,19 @@ export function AddressDetailView({
 
   const handleSendTata = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!window.ethereum || !walletAccount) {
-      setTxStatus('Connect MetaMask first to sign and broadcast a native TATA transfer.');
+    if (!activeProvider || !walletAccount || isReadOnly) {
+      setTxStatus('Connect a signing wallet (MetaMask, Trust Wallet, WalletConnect, etc.) first.');
+      onOpenWalletModal();
       return;
     }
     if (!isTataNetwork) {
-      setTxStatus('Switch MetaMask to TataService Blockchain (Chain ID 810161) before sending.');
+      setTxStatus('Switch your wallet to TataService Blockchain (Chain ID 810161) before sending.');
       return;
     }
     setSending(true);
     setTxStatus(null);
     try {
-      const provider = new BrowserProvider(window.ethereum);
+      const provider = new BrowserProvider(activeProvider);
       const signer = await provider.getSigner();
       const tx = await signer.sendTransaction({
         to: recipient.trim(),
@@ -816,10 +824,10 @@ export function AddressDetailView({
             alt="TATA"
             className="w-5 h-5 rounded-full object-cover shrink-0"
           />
-          <h2 className="text-base font-semibold text-slate-900">Send Native TATA via MetaMask</h2>
+          <h2 className="text-base font-semibold text-slate-900">Send Native TATA via Connected Wallet</h2>
         </div>
         <p className="text-xs text-slate-500 mb-4">
-          Signs and broadcasts a real EIP-1559 native coin transaction through your MetaMask wallet (Chain ID 810161).
+          Signs and broadcasts a real EIP-1559 native coin transaction through your connected Web3 wallet (Chain ID 810161).
         </p>
         <form onSubmit={handleSendTata} className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
           <div>

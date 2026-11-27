@@ -7,6 +7,7 @@ import {
 } from '../services/explorerClient';
 import { formatGweiBalanceAsTata, shortHash } from './Formatters';
 import { TATA_CHAIN_CONFIG } from '../config/chain';
+import { EthereumProvider } from '../hooks/useMetaMask';
 
 const STAKING_POOL_ABI = [
   'function totalManagedAssets() view returns (uint256)',
@@ -24,6 +25,9 @@ export function ContractsView({
   contracts,
   rpcUrl,
   walletAccount,
+  activeProvider,
+  isReadOnly,
+  onOpenWalletModal,
   onSelectAddress,
   onVerified,
 }: {
@@ -31,6 +35,9 @@ export function ContractsView({
   contracts: VerifiedContractSummary[];
   rpcUrl: string;
   walletAccount: string | null;
+  activeProvider: EthereumProvider | null;
+  isReadOnly: boolean;
+  onOpenWalletModal: () => void;
   onSelectAddress: (addr: string) => void;
   onVerified: () => void;
 }) {
@@ -98,11 +105,12 @@ export function ContractsView({
         const result = await contract[fnName.trim()](...args);
         setCallOutput(typeof result === 'bigint' ? result.toString() : JSON.stringify(result, (_, v) => (typeof v === 'bigint' ? v.toString() : v), 2));
       } else {
-        if (!window.ethereum || !walletAccount) {
-          setCallOutput('Connect MetaMask first to submit write transactions.');
+        if (!activeProvider || !walletAccount || isReadOnly) {
+          setCallOutput('Connect a signing wallet (MetaMask, Trust Wallet, WalletConnect, etc.) first.');
+          onOpenWalletModal();
           return;
         }
-        const provider = new BrowserProvider(window.ethereum);
+        const provider = new BrowserProvider(activeProvider);
         const signer = await provider.getSigner();
         const contract = new Contract(interactAddr.trim(), parsedAbi, signer);
         const tx = await contract[fnName.trim()](...args, {
@@ -333,7 +341,7 @@ export function ContractsView({
               onClick={() => void handleExecuteAbi('write')}
               className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md"
             >
-              Write via MetaMask
+              Write via Wallet
             </button>
           </div>
           {callOutput && (
@@ -351,10 +359,16 @@ export function ValidatorsView({
   validators,
   rpcUrl,
   walletAccount,
+  activeProvider,
+  isReadOnly,
+  onOpenWalletModal,
 }: {
   validators: ValidatorRecord[];
   rpcUrl: string;
   walletAccount: string | null;
+  activeProvider: EthereumProvider | null;
+  isReadOnly: boolean;
+  onOpenWalletModal: () => void;
 }) {
   const [poolAddr, setPoolAddr] = useState('');
   const [poolStats, setPoolStats] = useState<{
@@ -390,13 +404,14 @@ export function ValidatorsView({
 
   const handleDelegate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!window.ethereum || !walletAccount) {
-      setPoolMsg('Connect MetaMask first to delegate TATA.');
+    if (!activeProvider || !walletAccount || isReadOnly) {
+      setPoolMsg('Connect a signing wallet first to delegate TATA.');
+      onOpenWalletModal();
       return;
     }
     setPoolMsg(null);
     try {
-      const provider = new BrowserProvider(window.ethereum);
+      const provider = new BrowserProvider(activeProvider);
       const signer = await provider.getSigner();
       const pool = new Contract(poolAddr.trim(), STAKING_POOL_ABI, signer);
       const tx = await pool.delegate({ value: parseEther(delegateTata) });

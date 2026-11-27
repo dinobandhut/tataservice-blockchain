@@ -21,6 +21,7 @@ import {
   TransactionsTableView,
 } from './components/OverviewAndTables';
 import { ContractsView, ValidatorsView } from './components/ContractsAndValidators';
+import { ConnectWalletModal } from './components/ConnectWalletModal';
 import { shortHash } from './components/Formatters';
 
 type ActiveRoute =
@@ -170,17 +171,11 @@ export default function App() {
           <div className="shrink-0">
             <button
               type="button"
-              onClick={() => {
-                if (wallet.account) {
-                  setRoute({ view: 'address', address: wallet.account });
-                } else {
-                  void wallet.connect();
-                }
-              }}
+              onClick={() => wallet.openModal()}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <Wallet className="w-3.5 h-3.5" />
-              <span>{wallet.account ? shortHash(wallet.account, 6, 4) : 'Connect MetaMask'}</span>
+              <span>{wallet.account ? shortHash(wallet.account, 6, 4) : 'Connect Wallet'}</span>
             </button>
           </div>
         </div>
@@ -219,7 +214,7 @@ export default function App() {
                 alt="TATA"
                 className="w-4 h-4 rounded-full object-cover shrink-0"
               />
-              <span>{wallet.isTataNetwork ? 'MetaMask: Chain 810161 Active' : 'Add TATA to MetaMask'}</span>
+              <span>{wallet.isTataNetwork && !wallet.isReadOnly ? 'Wallet: Chain 810161 Active' : 'Add TATA to Wallet'}</span>
             </button>
             <button
               type="button"
@@ -356,7 +351,10 @@ export default function App() {
             client={client}
             detail={addressDetail}
             walletAccount={wallet.account}
+            activeProvider={wallet.activeProvider}
+            isReadOnly={wallet.isReadOnly}
             isTataNetwork={wallet.isTataNetwork}
+            onOpenWalletModal={() => wallet.openModal()}
             onSelectTx={(hash) => setRoute({ view: 'tx', hash })}
             onSelectBlock={(num) => setRoute({ view: 'block', id: num })}
             onSelectAddress={(addr) => setRoute({ view: 'address', address: addr })}
@@ -370,6 +368,9 @@ export default function App() {
             contracts={contracts}
             rpcUrl={rpcUrl}
             walletAccount={wallet.account}
+            activeProvider={wallet.activeProvider}
+            isReadOnly={wallet.isReadOnly}
+            onOpenWalletModal={() => wallet.openModal()}
             onSelectAddress={(addr) => setRoute({ view: 'address', address: addr })}
             onVerified={() => void loadData()}
           />
@@ -380,6 +381,9 @@ export default function App() {
             validators={validators}
             rpcUrl={rpcUrl}
             walletAccount={wallet.account}
+            activeProvider={wallet.activeProvider}
+            isReadOnly={wallet.isReadOnly}
+            onOpenWalletModal={() => wallet.openModal()}
           />
         )}
 
@@ -410,6 +414,28 @@ export default function App() {
           <div className="font-mono">Total Genesis Supply: {TATA_CHAIN_CONFIG.totalSupplyTata} TATA</div>
         </div>
       </footer>
+      <ConnectWalletModal
+        isOpen={wallet.isModalOpen}
+        onClose={wallet.closeModal}
+        rpcUrl={rpcUrl}
+        account={wallet.account}
+        chainId={wallet.chainId}
+        balanceTata={wallet.balanceTata}
+        connectedWalletName={wallet.connectedWalletName}
+        isReadOnly={wallet.isReadOnly}
+        isTataNetwork={wallet.isTataNetwork}
+        connecting={wallet.connecting}
+        error={wallet.error}
+        detectedProviders={wallet.detectedProviders}
+        wcProjectId={wallet.wcProjectId}
+        onConnectWithProvider={wallet.connectWithProvider}
+        onConnectWalletConnect={wallet.connectWalletConnect}
+        onConnectReadOnly={wallet.connectReadOnly}
+        onAddOrSwitchChain={wallet.addOrSwitchTataChain}
+        onDisconnect={wallet.disconnect}
+        onViewAddress={(addr) => setRoute({ view: 'address', address: addr })}
+        onUpdateWcProjectId={wallet.updateWcProjectId}
+      />
     </div>
   );
 }
