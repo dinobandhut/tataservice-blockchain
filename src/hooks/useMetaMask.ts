@@ -20,6 +20,7 @@ export interface EthereumProvider {
   isRabby?: boolean;
   isPhantom?: boolean;
   isBitget?: boolean;
+  isRainbow?: boolean;
   providers?: EthereumProvider[];
 }
 
@@ -49,9 +50,13 @@ declare global {
     trustwallet?: EthereumProvider;
     coinbaseWalletExtension?: EthereumProvider;
     BinanceChain?: EthereumProvider;
+    binancew3w?: { ethereum?: EthereumProvider };
     okxwallet?: EthereumProvider;
     phantom?: { ethereum?: EthereumProvider };
     bitkeep?: { ethereum?: EthereumProvider };
+    bitgetWallet?: EthereumProvider;
+    rabby?: EthereumProvider;
+    rainbow?: EthereumProvider;
   }
 }
 
@@ -71,8 +76,11 @@ const STORAGE_WALLET_NAME_KEY = 'tataservice_wallet_name';
 const STORAGE_READONLY_ADDR_KEY = 'tataservice_readonly_address';
 
 function inferProviderMeta(provider: EthereumProvider, index = 0): { id: string; name: string; rdns?: string } {
-  if (provider.isMetaMask && !provider.isRabby && !provider.isOkxWallet) {
-    return { id: `legacy-metamask-${index}`, name: 'MetaMask', rdns: 'io.metamask' };
+  if (provider.isRabby) {
+    return { id: `legacy-rabby-${index}`, name: 'Rabby Wallet', rdns: 'io.rabby' };
+  }
+  if (provider.isOkxWallet) {
+    return { id: `legacy-okx-${index}`, name: 'OKX Wallet', rdns: 'com.okex.wallet' };
   }
   if (provider.isTrust || provider.isTrustWallet) {
     return { id: `legacy-trust-${index}`, name: 'Trust Wallet', rdns: 'com.trustwallet.app' };
@@ -83,22 +91,22 @@ function inferProviderMeta(provider: EthereumProvider, index = 0): { id: string;
   if (provider.isBinance) {
     return { id: `legacy-binance-${index}`, name: 'Binance Wallet', rdns: 'com.binance.wallet' };
   }
-  if (provider.isOkxWallet) {
-    return { id: `legacy-okx-${index}`, name: 'OKX Wallet', rdns: 'com.okex.wallet' };
-  }
   if (provider.isPhantom) {
     return { id: `legacy-phantom-${index}`, name: 'Phantom', rdns: 'app.phantom' };
-  }
-  if (provider.isRabby) {
-    return { id: `legacy-rabby-${index}`, name: 'Rabby Wallet', rdns: 'io.rabby' };
   }
   if (provider.isBitget) {
     return { id: `legacy-bitget-${index}`, name: 'Bitget Wallet', rdns: 'com.bitget.web3' };
   }
+  if (provider.isRainbow) {
+    return { id: `legacy-rainbow-${index}`, name: 'Rainbow', rdns: 'me.rainbow' };
+  }
+  if (provider.isMetaMask) {
+    return { id: `legacy-metamask-${index}`, name: 'MetaMask', rdns: 'io.metamask' };
+  }
   return { id: `legacy-browser-${index}`, name: 'Browser Web3 Wallet' };
 }
 
-function collectFallbackProviders(): DetectedWalletProvider[] {
+export function collectFallbackProviders(): DetectedWalletProvider[] {
   if (typeof window === 'undefined') return [];
   const list: DetectedWalletProvider[] = [];
   const seenProviders = new Set<EthereumProvider>();
@@ -131,6 +139,14 @@ function collectFallbackProviders(): DetectedWalletProvider[] {
       provider: window.coinbaseWalletExtension,
     });
   }
+  if (window.binancew3w?.ethereum) {
+    pushUnique({
+      id: 'win-binance-w3w',
+      name: 'Binance Wallet',
+      rdns: 'com.binance.wallet',
+      provider: window.binancew3w.ethereum,
+    });
+  }
   if (window.BinanceChain) {
     pushUnique({ id: 'win-binance', name: 'Binance Wallet', rdns: 'com.binance.wallet', provider: window.BinanceChain });
   }
@@ -143,13 +159,22 @@ function collectFallbackProviders(): DetectedWalletProvider[] {
   if (window.bitkeep?.ethereum) {
     pushUnique({ id: 'win-bitget', name: 'Bitget Wallet', rdns: 'com.bitget.web3', provider: window.bitkeep.ethereum });
   }
+  if (window.bitgetWallet) {
+    pushUnique({ id: 'win-bitget-2', name: 'Bitget Wallet', rdns: 'com.bitget.web3', provider: window.bitgetWallet });
+  }
+  if (window.rabby) {
+    pushUnique({ id: 'win-rabby', name: 'Rabby Wallet', rdns: 'io.rabby', provider: window.rabby });
+  }
+  if (window.rainbow) {
+    pushUnique({ id: 'win-rainbow', name: 'Rainbow', rdns: 'me.rainbow', provider: window.rainbow });
+  }
 
   return list;
 }
 
 export function detectEnvironmentFlags() {
   if (typeof window === 'undefined') {
-    return { isEmbeddedIframe: false, isMobile: false };
+    return { isEmbeddedIframe: false, isMobile: false, isPrivatePreviewHost: false };
   }
   let isEmbeddedIframe = false;
   try {
@@ -159,7 +184,10 @@ export function detectEnvironmentFlags() {
   }
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
-  return { isEmbeddedIframe, isMobile };
+  const host = window.location.hostname.toLowerCase();
+  const isPrivatePreviewHost =
+    host.endsWith('.run.app') || host === 'localhost' || host === '127.0.0.1';
+  return { isEmbeddedIframe, isMobile, isPrivatePreviewHost };
 }
 
 export function useMetaMask(rpcUrl: string) {
@@ -167,6 +195,7 @@ export function useMetaMask(rpcUrl: string) {
   const [activeProvider, setActiveProvider] = useState<EthereumProvider | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [wcProjectId, setWcProjectId] = useState<string>(() => getSavedWalletConnectProjectId());
+  const [wcPairingUri, setWcPairingUri] = useState<string | null>(null);
   const wcProviderRef = useRef<EthereumProvider | null>(null);
   const autoConnectRanRef = useRef(false);
 
@@ -181,8 +210,9 @@ export function useMetaMask(rpcUrl: string) {
     isReadOnly: false,
   });
 
-  const refreshInjectedProviders = useCallback(() => {
-    if (typeof window === 'undefined') return;
+  const refreshInjectedProviders = useCallback((): DetectedWalletProvider[] => {
+    if (typeof window === 'undefined') return [];
+    let latestList: DetectedWalletProvider[] = [];
     setDetectedProviders((prev) => {
       const eip6963Only = prev.filter((item) => item.id.startsWith('eip6963:'));
       const seenObjs = new Set<EthereumProvider>(eip6963Only.map((p) => p.provider));
@@ -195,9 +225,10 @@ export function useMetaMask(rpcUrl: string) {
         seenObjs.add(fallback.provider);
         merged.push(fallback);
       }
-
+      latestList = merged;
       return merged;
     });
+    return latestList.length > 0 ? latestList : collectFallbackProviders();
   }, []);
 
   // Discover all EIP-6963 wallet extensions & fallback window providers
@@ -236,10 +267,12 @@ export function useMetaMask(rpcUrl: string) {
     window.dispatchEvent(new Event('eip6963:requestProvider'));
     refreshInjectedProviders();
 
-    const timer = window.setTimeout(refreshInjectedProviders, 350);
+    const timer1 = window.setTimeout(refreshInjectedProviders, 350);
+    const timer2 = window.setTimeout(refreshInjectedProviders, 1200);
     return () => {
       window.removeEventListener('eip6963:announceProvider', handleAnnounce);
-      window.clearTimeout(timer);
+      window.clearTimeout(timer1);
+      window.clearTimeout(timer2);
     };
   }, [refreshInjectedProviders]);
 
@@ -250,17 +283,106 @@ export function useMetaMask(rpcUrl: string) {
     }));
   }, [detectedProviders]);
 
+  const walletPublicRpcUrl = (() => {
+    if (typeof window === 'undefined') return rpcUrl;
+    const host = window.location.hostname.toLowerCase();
+    if ((host.endsWith('.run.app') || host === 'localhost' || host === '127.0.0.1') && rpcUrl.includes(host)) {
+      return 'https://exploretata.duckdns.org/rpc';
+    }
+    return rpcUrl;
+  })();
+
   const readBalanceOnTataRpc = useCallback(
     async (address: string): Promise<string | null> => {
       try {
-        const rpcProvider = new JsonRpcProvider(rpcUrl, TATA_CHAIN_CONFIG.chainIdDecimal, { staticNetwork: true });
+        const rpcProvider = new JsonRpcProvider(walletPublicRpcUrl, TATA_CHAIN_CONFIG.chainIdDecimal, {
+          staticNetwork: true,
+        });
         const bal = await rpcProvider.getBalance(address);
         return formatEther(bal);
       } catch {
         return null;
       }
     },
-    [rpcUrl]
+    [walletPublicRpcUrl]
+  );
+
+  const ensureTataChain = useCallback(
+    async (targetProvider: EthereumProvider, silentOnReject = false): Promise<boolean> => {
+      const explorerUrl =
+        typeof window !== 'undefined' && !window.location.hostname.endsWith('.run.app')
+          ? window.location.origin
+          : 'https://exploretata.duckdns.org';
+      const iconUrl = `${explorerUrl}${TATA_CHAIN_CONFIG.logoUrl}`;
+
+      const addChainParams = [
+        {
+          chainId: TATA_CHAIN_CONFIG.chainIdHex,
+          chainName: TATA_CHAIN_CONFIG.chainName,
+          nativeCurrency: TATA_CHAIN_CONFIG.nativeCurrency,
+          rpcUrls: [walletPublicRpcUrl],
+          blockExplorerUrls: [explorerUrl],
+          iconUrls: [iconUrl],
+        },
+      ];
+
+      try {
+        const currentHex = (await targetProvider.request({ method: 'eth_chainId' })) as string | number;
+        const currentDec = typeof currentHex === 'number' ? currentHex : parseInt(String(currentHex), 16);
+        if (currentDec === TATA_CHAIN_CONFIG.chainIdDecimal) {
+          return true;
+        }
+      } catch {
+        // Proceed with switch attempt
+      }
+
+      try {
+        await targetProvider.request({
+          method: 'wallet_switchEthereumChain',
+          params: [{ chainId: TATA_CHAIN_CONFIG.chainIdHex }],
+        });
+        return true;
+      } catch (switchErr: unknown) {
+        const code =
+          typeof switchErr === 'object' && switchErr !== null && 'code' in switchErr
+            ? Number((switchErr as { code: number | string }).code)
+            : 0;
+        const msg = switchErr instanceof Error ? switchErr.message.toLowerCase() : '';
+        const needsAddChain =
+          code === 4902 ||
+          code === -32603 ||
+          msg.includes('unrecognized chain') ||
+          msg.includes('not been added') ||
+          msg.includes('unknown chain');
+
+        if (needsAddChain) {
+          try {
+            await targetProvider.request({
+              method: 'wallet_addEthereumChain',
+              params: addChainParams,
+            });
+            return true;
+          } catch (addErr) {
+            if (!silentOnReject) {
+              setState((prev) => ({
+                ...prev,
+                error: addErr instanceof Error ? addErr.message : 'Failed to add TataService network',
+              }));
+            }
+            return false;
+          }
+        } else {
+          if (!silentOnReject) {
+            setState((prev) => ({
+              ...prev,
+              error: switchErr instanceof Error ? switchErr.message : 'Failed to switch network',
+            }));
+          }
+          return false;
+        }
+      }
+    },
+    [walletPublicRpcUrl]
   );
 
   const refreshWalletInfo = useCallback(
@@ -425,6 +547,8 @@ export function useMetaMask(rpcUrl: string) {
           window.localStorage.setItem(STORAGE_WALLET_NAME_KEY, walletName);
           window.localStorage.removeItem(STORAGE_READONLY_ADDR_KEY);
         }
+        // Prompt TataService Chain 810161 setup smoothly; keep connected even if user cancels switch
+        await ensureTataChain(provider, true);
         await refreshWalletInfo(provider, walletName);
         setIsModalOpen(false);
         return true;
@@ -437,7 +561,7 @@ export function useMetaMask(rpcUrl: string) {
         return false;
       }
     },
-    [refreshWalletInfo]
+    [ensureTataChain, refreshWalletInfo]
   );
 
   // Auto-connect inside mobile wallet DApp browsers when opened via ?autoConnect=1 deep link
@@ -456,12 +580,13 @@ export function useMetaMask(rpcUrl: string) {
   }, [detectedProviders, connectWithProvider]);
 
   const connectWalletConnect = useCallback(
-    async (projectIdOverride?: string): Promise<boolean> => {
+    async (projectIdOverride?: string, showBuiltInModal = true): Promise<boolean> => {
       const effectiveProjectId = (projectIdOverride ?? wcProjectId).trim();
       if (!effectiveProjectId) {
         setState((prev) => ({
           ...prev,
-          error: 'Enter a WalletConnect / Reown Project ID (free from cloud.reown.com) or tap a mobile wallet app below.',
+          error:
+            'Enter a free Reown / WalletConnect Project ID from cloud.reown.com to pair via WalletConnect.',
         }));
         return false;
       }
@@ -472,18 +597,21 @@ export function useMetaMask(rpcUrl: string) {
       }
 
       setState((prev) => ({ ...prev, connecting: true, error: null }));
+      setWcPairingUri(null);
       try {
         const { EthereumProvider: WcEthereumProvider } = await import('@walletconnect/ethereum-provider');
         const explorerOrigin =
-          typeof window !== 'undefined' ? window.location.origin : 'https://exploretata.duckdns.org';
+          typeof window !== 'undefined' && !window.location.hostname.endsWith('.run.app')
+            ? window.location.origin
+            : 'https://exploretata.duckdns.org';
 
         const wcProvider = await WcEthereumProvider.init({
           projectId: effectiveProjectId,
           optionalChains: [TATA_CHAIN_CONFIG.chainIdDecimal],
           rpcMap: {
-            [TATA_CHAIN_CONFIG.chainIdDecimal]: rpcUrl,
+            [TATA_CHAIN_CONFIG.chainIdDecimal]: walletPublicRpcUrl,
           },
-          showQrModal: true,
+          showQrModal: showBuiltInModal,
           optionalMethods: [
             'eth_sendTransaction',
             'personal_sign',
@@ -499,7 +627,16 @@ export function useMetaMask(rpcUrl: string) {
           },
         });
 
-        await wcProvider.connect();
+        wcProvider.on('display_uri', (uri: string) => {
+          setWcPairingUri(uri);
+        });
+
+        if (!wcProvider.session) {
+          await wcProvider.connect();
+        } else {
+          await wcProvider.enable();
+        }
+        setWcPairingUri(null);
         wcProviderRef.current = wcProvider as unknown as EthereumProvider;
         setActiveProvider(wcProvider as unknown as EthereumProvider);
         if (typeof window !== 'undefined') {
@@ -507,10 +644,12 @@ export function useMetaMask(rpcUrl: string) {
           window.localStorage.setItem(STORAGE_WALLET_NAME_KEY, 'WalletConnect');
           window.localStorage.removeItem(STORAGE_READONLY_ADDR_KEY);
         }
+        await ensureTataChain(wcProvider as unknown as EthereumProvider, true);
         await refreshWalletInfo(wcProvider as unknown as EthereumProvider, 'WalletConnect');
         setIsModalOpen(false);
         return true;
       } catch (err) {
+        setWcPairingUri(null);
         setState((prev) => ({
           ...prev,
           connecting: false,
@@ -519,7 +658,7 @@ export function useMetaMask(rpcUrl: string) {
         return false;
       }
     },
-    [rpcUrl, wcProjectId, refreshWalletInfo]
+    [walletPublicRpcUrl, wcProjectId, ensureTataChain, refreshWalletInfo]
   );
 
   const connectReadOnly = useCallback(
@@ -564,6 +703,7 @@ export function useMetaMask(rpcUrl: string) {
       // Ignore disconnect errors
     }
     wcProviderRef.current = null;
+    setWcPairingUri(null);
     setActiveProvider(null);
     if (typeof window !== 'undefined') {
       window.localStorage.setItem(STORAGE_WALLET_MODE_KEY, 'disconnected');
@@ -582,7 +722,6 @@ export function useMetaMask(rpcUrl: string) {
     }));
   }, []);
 
-  // Opening the Connect Wallet modal is now the primary flow for all browsers & mobile apps
   const openModal = useCallback(() => {
     refreshInjectedProviders();
     setState((prev) => ({ ...prev, error: null }));
@@ -603,62 +742,12 @@ export function useMetaMask(rpcUrl: string) {
       openModal();
       return;
     }
-
     setState((prev) => ({ ...prev, error: null }));
-    const explorerUrl = typeof window !== 'undefined' ? window.location.origin : 'https://exploretata.duckdns.org';
-    const iconUrl = `${explorerUrl}${TATA_CHAIN_CONFIG.logoUrl}`;
-
-    const addChainParams = [
-      {
-        chainId: TATA_CHAIN_CONFIG.chainIdHex,
-        chainName: TATA_CHAIN_CONFIG.chainName,
-        nativeCurrency: TATA_CHAIN_CONFIG.nativeCurrency,
-        rpcUrls: [rpcUrl],
-        blockExplorerUrls: [explorerUrl],
-        iconUrls: [iconUrl],
-      },
-    ];
-
-    try {
-      await targetProvider.request({
-        method: 'wallet_switchEthereumChain',
-        params: [{ chainId: TATA_CHAIN_CONFIG.chainIdHex }],
-      });
+    const ok = await ensureTataChain(targetProvider, false);
+    if (ok) {
       await refreshWalletInfo(targetProvider);
-    } catch (switchErr: unknown) {
-      const code =
-        typeof switchErr === 'object' && switchErr !== null && 'code' in switchErr
-          ? Number((switchErr as { code: number | string }).code)
-          : 0;
-      const msg = switchErr instanceof Error ? switchErr.message.toLowerCase() : '';
-      const needsAddChain =
-        code === 4902 ||
-        code === -32603 ||
-        msg.includes('unrecognized chain') ||
-        msg.includes('not been added') ||
-        msg.includes('unknown chain');
-
-      if (needsAddChain) {
-        try {
-          await targetProvider.request({
-            method: 'wallet_addEthereumChain',
-            params: addChainParams,
-          });
-          await refreshWalletInfo(targetProvider);
-        } catch (addErr) {
-          setState((prev) => ({
-            ...prev,
-            error: addErr instanceof Error ? addErr.message : 'Failed to add TataService network',
-          }));
-        }
-      } else {
-        setState((prev) => ({
-          ...prev,
-          error: switchErr instanceof Error ? switchErr.message : 'Failed to switch network',
-        }));
-      }
     }
-  }, [activeProvider, detectedProviders, rpcUrl, refreshWalletInfo, openModal]);
+  }, [activeProvider, detectedProviders, ensureTataChain, refreshWalletInfo, openModal]);
 
   const updateWcProjectId = useCallback((nextId: string) => {
     saveWalletConnectProjectId(nextId);
@@ -672,6 +761,7 @@ export function useMetaMask(rpcUrl: string) {
     isTataNetwork: state.chainId === TATA_CHAIN_CONFIG.chainIdDecimal,
     isModalOpen,
     wcProjectId,
+    wcPairingUri,
     openModal,
     closeModal,
     connect,
@@ -680,6 +770,7 @@ export function useMetaMask(rpcUrl: string) {
     connectReadOnly,
     disconnect,
     addOrSwitchTataChain,
+    refreshInjectedProviders,
     refreshWalletInfo,
     updateWcProjectId,
   };

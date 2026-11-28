@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw, Search, Settings2, Wallet } from 'lucide-react';
+import { ArrowLeftRight, RefreshCw, Search, Settings2, Wallet } from 'lucide-react';
 import { TATA_CHAIN_CONFIG, getSavedEndpoints, saveEndpoints } from './config/chain';
 import { useMetaMask } from './hooks/useMetaMask';
 import {
@@ -22,6 +22,7 @@ import {
 } from './components/OverviewAndTables';
 import { ContractsView, ValidatorsView } from './components/ContractsAndValidators';
 import { ConnectWalletModal } from './components/ConnectWalletModal';
+import { TokenTransferView } from './components/TokenTransferView';
 import { shortHash } from './components/Formatters';
 
 type ActiveRoute =
@@ -32,7 +33,8 @@ type ActiveRoute =
   | { view: 'tx'; hash: string }
   | { view: 'address'; address: string }
   | { view: 'contracts' }
-  | { view: 'validators' };
+  | { view: 'validators' }
+  | { view: 'transfer'; recipient?: string };
 
 export default function App() {
   const initialEndpoints = useMemo(() => getSavedEndpoints(), []);
@@ -206,6 +208,18 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setRoute({ view: 'transfer' })}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                route.view === 'transfer'
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-teal-50 text-teal-800 hover:bg-teal-100 border-teal-200'
+              }`}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Send / Receive</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void wallet.addOrSwitchTataChain()}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md whitespace-nowrap"
             >
@@ -237,14 +251,23 @@ export default function App() {
 
         {/* Mobile Nav Row */}
         <div className="md:hidden border-t border-slate-100 px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium text-slate-600">
-          {(['overview', 'blocks', 'transactions', 'contracts', 'validators'] as const).map((k) => (
+          {(
+            [
+              ['overview', 'Overview'],
+              ['transfer', 'Send / Receive'],
+              ['blocks', 'Blocks'],
+              ['transactions', 'Transactions'],
+              ['contracts', 'Contracts'],
+              ['validators', 'Validators'],
+            ] as const
+          ).map(([k, label]) => (
             <button
               key={k}
               type="button"
               onClick={() => setRoute({ view: k })}
-              className={`capitalize whitespace-nowrap ${route.view === k ? 'text-teal-700 font-semibold' : ''}`}
+              className={`whitespace-nowrap ${route.view === k ? 'text-teal-700 font-semibold' : ''}`}
             >
-              {k}
+              {label}
             </button>
           ))}
         </div>
@@ -387,6 +410,24 @@ export default function App() {
           />
         )}
 
+        {route.view === 'transfer' && (
+          <TokenTransferView
+            client={client}
+            rpcUrl={rpcUrl}
+            walletAccount={wallet.account}
+            activeProvider={wallet.activeProvider}
+            isReadOnly={wallet.isReadOnly}
+            isTataNetwork={wallet.isTataNetwork}
+            balanceTata={wallet.balanceTata}
+            initialRecipient={route.recipient}
+            onOpenWalletModal={() => wallet.openModal()}
+            onSwitchToTataChain={wallet.addOrSwitchTataChain}
+            onRefreshWallet={() => wallet.refreshWalletInfo()}
+            onSelectTx={(hash) => setRoute({ view: 'tx', hash })}
+            onSelectAddress={(addr) => setRoute({ view: 'address', address: addr })}
+          />
+        )}
+
         {((route.view === 'block' && !blockDetail) ||
           (route.view === 'tx' && !txDetail) ||
           (route.view === 'address' && !addressDetail)) &&
@@ -417,7 +458,6 @@ export default function App() {
       <ConnectWalletModal
         isOpen={wallet.isModalOpen}
         onClose={wallet.closeModal}
-        rpcUrl={rpcUrl}
         account={wallet.account}
         chainId={wallet.chainId}
         balanceTata={wallet.balanceTata}
@@ -428,12 +468,14 @@ export default function App() {
         error={wallet.error}
         detectedProviders={wallet.detectedProviders}
         wcProjectId={wallet.wcProjectId}
+        wcPairingUri={wallet.wcPairingUri}
+        onRefreshProviders={wallet.refreshInjectedProviders}
         onConnectWithProvider={wallet.connectWithProvider}
         onConnectWalletConnect={wallet.connectWalletConnect}
-        onConnectReadOnly={wallet.connectReadOnly}
         onAddOrSwitchChain={wallet.addOrSwitchTataChain}
         onDisconnect={wallet.disconnect}
         onViewAddress={(addr) => setRoute({ view: 'address', address: addr })}
+        onOpenTransfer={() => setRoute({ view: 'transfer' })}
         onUpdateWcProjectId={wallet.updateWcProjectId}
       />
     </div>

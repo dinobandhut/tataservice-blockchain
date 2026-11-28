@@ -16,6 +16,7 @@ export const TATA_CHAIN_CONFIG = {
 const STORAGE_RPC_KEY = 'tataservice_rpc_url';
 const STORAGE_API_KEY = 'tataservice_api_url';
 const STORAGE_WC_PROJECT_ID_KEY = 'tataservice_wc_project_id';
+export const DEFAULT_WALLETCONNECT_PROJECT_ID = 'a9727142d5c63bf2da69f13f1401ecba';
 
 export function getSavedEndpoints(): { rpcUrl: string; apiUrl: string } {
   const defaultOrigin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -46,8 +47,12 @@ export function saveEndpoints(rpcUrl: string, apiUrl: string): void {
 
 export function getSavedWalletConnectProjectId(): string {
   const envId = (import.meta.env.VITE_WALLETCONNECT_PROJECT_ID as string | undefined)?.trim() || '';
-  if (typeof window === 'undefined') return envId;
-  return window.localStorage.getItem(STORAGE_WC_PROJECT_ID_KEY)?.trim() || envId;
+  if (typeof window === 'undefined') return envId || DEFAULT_WALLETCONNECT_PROJECT_ID;
+  return (
+    window.localStorage.getItem(STORAGE_WC_PROJECT_ID_KEY)?.trim() ||
+    envId ||
+    DEFAULT_WALLETCONNECT_PROJECT_ID
+  );
 }
 
 export function saveWalletConnectProjectId(projectId: string): void {

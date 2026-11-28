@@ -1,14 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  ArrowLeftRight,
   Check,
   Copy,
+  Download,
   ExternalLink,
-  Eye,
-  Globe,
   Link2,
   LogOut,
   Network,
+  QrCode,
   ShieldAlert,
   Smartphone,
   Wallet,
@@ -25,7 +26,6 @@ import { shortHash } from './Formatters';
 interface ConnectWalletModalProps {
   isOpen: boolean;
   onClose: () => void;
-  rpcUrl: string;
   account: string | null;
   chainId: number | null;
   balanceTata: string | null;
@@ -36,12 +36,14 @@ interface ConnectWalletModalProps {
   error: string | null;
   detectedProviders: DetectedWalletProvider[];
   wcProjectId: string;
+  wcPairingUri: string | null;
+  onRefreshProviders: () => DetectedWalletProvider[];
   onConnectWithProvider: (provider: EthereumProvider, name: string) => Promise<boolean>;
-  onConnectWalletConnect: (projectIdOverride?: string) => Promise<boolean>;
-  onConnectReadOnly: (address: string) => Promise<boolean>;
+  onConnectWalletConnect: (projectIdOverride?: string, showBuiltInModal?: boolean) => Promise<boolean>;
   onAddOrSwitchChain: () => Promise<void>;
   onDisconnect: () => Promise<void>;
   onViewAddress: (address: string) => void;
+  onOpenTransfer?: () => void;
   onUpdateWcProjectId: (nextId: string) => void;
 }
 
@@ -51,13 +53,19 @@ interface WalletCatalogItem {
   subtitle: string;
   matchKeywords: string[];
   matchRdns: string[];
-  buildDeepLink: (autoConnectUrl: string) => string;
+  installUrl: string;
+  buildDeepLink: ((autoConnectUrl: string) => string) | null;
+  buildWcDeepLink?: (wcUri: string) => string;
   badgeColor: string;
   renderIcon: () => React.ReactNode;
 }
 
-function buildAutoConnectUrl(): string {
-  if (typeof window === 'undefined') return 'https://exploretata.duckdns.org/?autoConnect=1';
+const LIVE_EXPLORER_URL = 'https://exploretata.duckdns.org';
+
+function buildTargetDappUrl(isPrivatePreviewHost: boolean): string {
+  if (typeof window === 'undefined' || isPrivatePreviewHost) {
+    return `${LIVE_EXPLORER_URL}/?autoConnect=1`;
+  }
   const url = new URL(window.location.href);
   url.searchParams.set('autoConnect', '1');
   return url.toString();
@@ -75,7 +83,9 @@ const WALLET_CATALOG: WalletCatalogItem[] = [
     subtitle: 'Browser extension or MetaMask Mobile DApp Browser',
     matchKeywords: ['metamask'],
     matchRdns: ['io.metamask', 'io.metamask.flask'],
+    installUrl: 'https://metamask.io/download/',
     buildDeepLink: (url) => buildMetaMaskDappUrl(url),
+    buildWcDeepLink: (wcUri) => `https://metamask.app.link/wc?uri=${encodeURIComponent(wcUri)}`,
     badgeColor: 'bg-orange-50 border-orange-200 text-orange-600',
     renderIcon: () => (
       <svg viewBox="0 0 32 32" className="w-6 h-6" aria-hidden="true">
@@ -92,7 +102,9 @@ const WALLET_CATALOG: WalletCatalogItem[] = [
     subtitle: 'Tap to open in Trust Wallet DApp Browser',
     matchKeywords: ['trust'],
     matchRdns: ['com.trustwallet.app'],
+    installUrl: 'https://trustwallet.com/download',
     buildDeepLink: (url) => `https://link.trustwallet.com/open_url?coin_id=60&url=${encodeURIComponent(url)}`,
+    buildWcDeepLink: (wcUri) => `https://link.trustwallet.com/wc?uri=${encodeURIComponent(wcUri)}`,
     badgeColor: 'bg-blue-50 border-blue-200 text-blue-600',
     renderIcon: () => (
       <svg viewBox="0 0 32 32" className="w-6 h-6" aria-hidden="true">
@@ -113,6 +125,7 @@ const WALLET_CATALOG: WalletCatalogItem[] = [
     subtitle: 'Tap to open in Coinbase Wallet App',
     matchKeywords: ['coinbase'],
     matchRdns: ['com.coinbase.wallet'],
+    installUrl: 'https://www.coinbase.com/wallet/downloads',
     buildDeepLink: (url) => `https://go.cb-w.com/dapp?cb_url=${encodeURIComponent(url)}`,
     badgeColor: 'bg-sky-50 border-sky-200 text-sky-600',
     renderIcon: () => (
@@ -125,10 +138,12 @@ const WALLET_CATALOG: WalletCatalogItem[] = [
   {
     id: 'binance',
     name: 'Binance Wallet',
-    subtitle: 'Binance Web3 & EVM Wallet',
+    subtitle: 'Browser extension or WalletConnect pairing',
     matchKeywords: ['binance'],
     matchRdns: ['com.binance.wallet'],
-    buildDeepLink: () => 'https://app.binance.com/cedefi/wc',
+    installUrl: 'https://www.binance.com/en/web3wallet',
+    buildDeepLink: null,
+    buildWcDeepLink: (wcUri) => `bnc://app.binance.com/cedefi/wc?uri=${encodeURIComponent(wcUri)}`,
     badgeColor: 'bg-amber-50 border-amber-200 text-amber-600',
     renderIcon: () => (
       <svg viewBox="0 0 32 32" className="w-6 h-6" aria-hidden="true">
@@ -145,8 +160,10 @@ const WALLET_CATALOG: WalletCatalogItem[] = [
     subtitle: 'Tap to open in OKX Web3 DApp Browser',
     matchKeywords: ['okx', 'okex'],
     matchRdns: ['com.okex.wallet'],
+    installUrl: 'https://www.okx.com/web3',
     buildDeepLink: (url) =>
       `https://www.okx.com/download?deeplink=${encodeURIComponent(`okx://wallet/dapp/details?dappUrl=${encodeURIComponent(url)}`)}`,
+    buildWcDeepLink: (wcUri) => `okx://wallet/wc?uri=${encodeURIComponent(wcUri)}`,
     badgeColor: 'bg-slate-100 border-slate-300 text-slate-900',
     renderIcon: () => (
       <svg viewBox="0 0 32 32" className="w-6 h-6" aria-hidden="true">
@@ -165,7 +182,9 @@ const WALLET_CATALOG: WalletCatalogItem[] = [
     subtitle: 'Tap to open in Bitget DApp Browser',
     matchKeywords: ['bitget', 'bitkeep'],
     matchRdns: ['com.bitget.web3'],
+    installUrl: 'https://web3.bitget.com/en/wallet-download',
     buildDeepLink: (url) => `https://bkcode.vip?action=dapp&url=${encodeURIComponent(url)}`,
+    buildWcDeepLink: (wcUri) => `bitkeep://wc?uri=${encodeURIComponent(wcUri)}`,
     badgeColor: 'bg-cyan-50 border-cyan-200 text-cyan-700',
     renderIcon: () => (
       <svg viewBox="0 0 32 32" className="w-6 h-6" aria-hidden="true">
@@ -180,7 +199,11 @@ const WALLET_CATALOG: WalletCatalogItem[] = [
     subtitle: 'Browser extension or Phantom Mobile Browser',
     matchKeywords: ['phantom'],
     matchRdns: ['app.phantom'],
-    buildDeepLink: (url) => `https://phantom.app/ul/browse/${encodeURIComponent(url)}`,
+    installUrl: 'https://phantom.app/download',
+    buildDeepLink: (url) => {
+      const refOrigin = new URL(url).origin;
+      return `https://phantom.app/ul/browse/${encodeURIComponent(url)}?ref=${encodeURIComponent(refOrigin)}`;
+    },
     badgeColor: 'bg-indigo-50 border-indigo-200 text-indigo-700',
     renderIcon: () => (
       <svg viewBox="0 0 32 32" className="w-6 h-6" aria-hidden="true">
@@ -197,7 +220,6 @@ const WALLET_CATALOG: WalletCatalogItem[] = [
 export function ConnectWalletModal({
   isOpen,
   onClose,
-  rpcUrl,
   account,
   chainId,
   balanceTata,
@@ -208,31 +230,33 @@ export function ConnectWalletModal({
   error,
   detectedProviders,
   wcProjectId,
+  wcPairingUri,
+  onRefreshProviders,
   onConnectWithProvider,
   onConnectWalletConnect,
-  onConnectReadOnly,
   onAddOrSwitchChain,
   onDisconnect,
   onViewAddress,
+  onOpenTransfer,
   onUpdateWcProjectId,
 }: ConnectWalletModalProps) {
   const [forcePicker, setForcePicker] = useState(false);
   const [showWalletConnectPanel, setShowWalletConnectPanel] = useState(false);
+  const [expandedWalletId, setExpandedWalletId] = useState<string | null>(null);
+  const [expandedQrUrl, setExpandedQrUrl] = useState<string | null>(null);
   const [draftProjectId, setDraftProjectId] = useState(wcProjectId);
-  const [watchAddress, setWatchAddress] = useState('');
-  const [showManualTools, setShowManualTools] = useState(false);
   const [dappQrUrl, setDappQrUrl] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const mobileListRef = useRef<HTMLDivElement>(null);
 
-  const { isEmbeddedIframe, isMobile } = useMemo(() => detectEnvironmentFlags(), []);
+  const { isEmbeddedIframe, isMobile, isPrivatePreviewHost } = useMemo(() => detectEnvironmentFlags(), []);
   const cleanPageUrl = useMemo(() => {
-    if (typeof window === 'undefined') return 'https://exploretata.duckdns.org';
+    if (typeof window === 'undefined' || isPrivatePreviewHost) return LIVE_EXPLORER_URL;
     const u = new URL(window.location.href);
     u.searchParams.delete('autoConnect');
     return u.toString();
-  }, [isOpen]);
-  const autoConnectUrl = useMemo(() => buildAutoConnectUrl(), [isOpen]);
+  }, [isOpen, isPrivatePreviewHost]);
+  const autoConnectUrl = useMemo(() => buildTargetDappUrl(isPrivatePreviewHost), [isOpen, isPrivatePreviewHost]);
 
   useEffect(() => {
     setDraftProjectId(wcProjectId);
@@ -242,6 +266,8 @@ export function ConnectWalletModal({
     if (!isOpen) {
       setForcePicker(false);
       setShowWalletConnectPanel(false);
+      setExpandedWalletId(null);
+      setExpandedQrUrl(null);
       return;
     }
     const handleKey = (e: KeyboardEvent) => {
@@ -254,7 +280,8 @@ export function ConnectWalletModal({
   useEffect(() => {
     if (!isOpen || !showWalletConnectPanel) return;
     let active = true;
-    void QRCode.toDataURL(autoConnectUrl, {
+    const qrPayload = wcPairingUri || autoConnectUrl;
+    void QRCode.toDataURL(qrPayload, {
       width: 200,
       margin: 2,
       color: { dark: '#0f172a', light: '#ffffff' },
@@ -268,19 +295,53 @@ export function ConnectWalletModal({
     return () => {
       active = false;
     };
-  }, [isOpen, showWalletConnectPanel, autoConnectUrl]);
+  }, [isOpen, showWalletConnectPanel, autoConnectUrl, wcPairingUri]);
+
+  useEffect(() => {
+    if (!isOpen || !expandedWalletId) {
+      setExpandedQrUrl(null);
+      return;
+    }
+    const item = WALLET_CATALOG.find((w) => w.id === expandedWalletId);
+    if (!item) return;
+    const qrTarget =
+      (wcPairingUri && item.buildWcDeepLink?.(wcPairingUri)) ||
+      item.buildDeepLink?.(autoConnectUrl) ||
+      autoConnectUrl;
+
+    let active = true;
+    void QRCode.toDataURL(qrTarget, {
+      width: 180,
+      margin: 2,
+      color: { dark: '#0f172a', light: '#ffffff' },
+    })
+      .then((uri) => {
+        if (active) setExpandedQrUrl(uri);
+      })
+      .catch(() => {
+        if (active) setExpandedQrUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, expandedWalletId, autoConnectUrl, wcPairingUri]);
 
   if (!isOpen) return null;
 
-  const findInjectedMatch = (item: WalletCatalogItem): DetectedWalletProvider | undefined => {
-    return detectedProviders.find((p) => {
+  const findInjectedMatch = (
+    item: WalletCatalogItem,
+    list: DetectedWalletProvider[] = detectedProviders
+  ): DetectedWalletProvider | undefined => {
+    const exact = list.find((p) => {
       const rdns = (p.rdns || '').toLowerCase();
       const name = p.name.toLowerCase();
-      return (
-        item.matchRdns.some((r) => rdns === r) ||
-        item.matchKeywords.some((k) => name.includes(k))
-      );
+      return item.matchRdns.some((r) => rdns === r) || item.matchKeywords.some((k) => name.includes(k));
     });
+    if (exact) return exact;
+    if (item.id === 'metamask' && list.length === 1 && list[0].name === 'Browser Web3 Wallet') {
+      return list[0];
+    }
+    return undefined;
   };
 
   const copyText = (key: string, value: string) => {
@@ -293,13 +354,27 @@ export function ConnectWalletModal({
     if (wcProjectId.trim()) {
       void onConnectWalletConnect();
     } else {
+      setExpandedWalletId(null);
       setShowWalletConnectPanel((v) => !v);
     }
   };
 
-  const handleWatchSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await onConnectReadOnly(watchAddress);
+  const handleWalletCardClick = async (walletItem: WalletCatalogItem) => {
+    const freshProviders = onRefreshProviders();
+    const injected = findInjectedMatch(walletItem, freshProviders);
+    if (injected) {
+      await onConnectWithProvider(injected.provider, injected.name);
+      return;
+    }
+
+    if (walletItem.id === 'binance' && wcProjectId.trim()) {
+      setExpandedWalletId('binance');
+      void onConnectWalletConnect(undefined, true);
+      return;
+    }
+
+    setShowWalletConnectPanel(false);
+    setExpandedWalletId((prev) => (prev === walletItem.id ? null : walletItem.id));
   };
 
   const showConnectedSummary = Boolean(account) && !forcePicker;
@@ -382,19 +457,35 @@ export function ConnectWalletModal({
                 <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs">
                   <span className="text-slate-500">Balance on TataService</span>
                   <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                    {balanceTata !== null ? `${Number(balanceTata).toLocaleString(undefined, { maximumFractionDigits: 4 })} TATA` : '—'}
+                    {balanceTata !== null
+                      ? `${Number(balanceTata).toLocaleString(undefined, { maximumFractionDigits: 4 })} TATA`
+                      : '—'}
                   </span>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {onOpenTransfer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenTransfer();
+                      onClose();
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap sm:col-span-2"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    <span>Send / Receive Tokens</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
                     onViewAddress(account);
                     onClose();
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md transition-colors whitespace-nowrap"
                 >
                   <Wallet className="w-3.5 h-3.5" />
                   <span>Open Address Page</span>
@@ -404,7 +495,7 @@ export function ConnectWalletModal({
                   <button
                     type="button"
                     onClick={() => void onAddOrSwitchChain()}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md transition-colors"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md transition-colors whitespace-nowrap"
                   >
                     <Network className="w-3.5 h-3.5" />
                     <span>{isTataNetwork ? 'Chain 810161 Active' : 'Switch / Add Chain 810161'}</span>
@@ -414,7 +505,7 @@ export function ConnectWalletModal({
                 <button
                   type="button"
                   onClick={() => setForcePicker(true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap"
                 >
                   <Link2 className="w-3.5 h-3.5" />
                   <span>Switch Wallet</span>
@@ -423,7 +514,7 @@ export function ConnectWalletModal({
                 <button
                   type="button"
                   onClick={() => void onDisconnect()}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-red-700 bg-white hover:bg-red-50 border border-red-200 rounded-md transition-colors"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium text-red-700 bg-white hover:bg-red-50 border border-red-200 rounded-md transition-colors whitespace-nowrap"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>Disconnect</span>
@@ -441,7 +532,7 @@ export function ConnectWalletModal({
                   <div className="flex items-start gap-2.5 text-xs text-amber-900">
                     <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     <span>
-                      Browser extensions (MetaMask, Trust Wallet) are blocked inside embedded preview iframes.
+                      Browser extensions (MetaMask, Trust Wallet, Binance, OKX) are blocked inside embedded preview iframes. Open the live explorer tab or launch a Mobile Wallet App below.
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -449,7 +540,7 @@ export function ConnectWalletModal({
                       href={cleanPageUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>Open in New Browser Tab</span>
@@ -457,7 +548,7 @@ export function ConnectWalletModal({
                     <button
                       type="button"
                       onClick={() => mobileListRef.current?.scrollIntoView({ behavior: 'smooth' })}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors whitespace-nowrap"
                     >
                       <Smartphone className="w-3.5 h-3.5" />
                       <span>Mobile Wallet Apps</span>
@@ -479,8 +570,8 @@ export function ConnectWalletModal({
                   </div>
                   <p className="text-slate-600 leading-relaxed">
                     {isMobile
-                      ? 'Standard mobile browsers do not inject MetaMask automatically. Tap MetaMask, Trust Wallet, Coinbase, OKX, or Bitget below to open Tata Explorer directly inside your wallet app.'
-                      : 'Install MetaMask / Trust / OKX / Coinbase extension, scan with WalletConnect, or connect a read-only address below.'}
+                      ? 'Standard mobile browsers do not inject MetaMask automatically. Tap your wallet below to open Tata Explorer inside its Mobile DApp Browser and auto-connect.'
+                      : 'Install MetaMask / Trust / OKX / Binance / Coinbase extension, scan QR with your phone wallet, or connect via WalletConnect.'}
                   </p>
                 </div>
               )}
@@ -517,7 +608,7 @@ export function ConnectWalletModal({
                             <div className="text-xs text-slate-500 truncate">Ready in this browser</div>
                           </div>
                         </div>
-                        <span className="text-xs font-semibold text-teal-700 shrink-0">
+                        <span className="text-xs font-semibold text-teal-700 shrink-0 whitespace-nowrap">
                           {connecting ? 'Connecting...' : 'Connect'}
                         </span>
                       </button>
@@ -528,8 +619,15 @@ export function ConnectWalletModal({
 
               {/* Mobile DApp Deep Links & WalletConnect */}
               <div ref={mobileListRef} className="space-y-2">
-                <div className="text-xs font-medium text-slate-500">
-                  {detectedProviders.length > 0 ? 'All Wallets & Mobile Apps' : 'Choose a Wallet'}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-500">
+                    {detectedProviders.length > 0 ? 'All Wallets & Mobile Apps' : 'Choose a Wallet'}
+                  </span>
+                  {isPrivatePreviewHost && (
+                    <span className="text-[11px] font-mono text-slate-500 truncate">
+                      Mobile target: exploretata.duckdns.org
+                    </span>
+                  )}
                 </div>
 
                 {/* WalletConnect universal button */}
@@ -557,16 +655,21 @@ export function ConnectWalletModal({
                       </div>
                     </div>
                   </div>
-                  <span className="text-xs font-semibold text-teal-700 shrink-0">Connect</span>
+                  <span className="text-xs font-semibold text-teal-700 shrink-0 whitespace-nowrap">
+                    {showWalletConnectPanel ? 'Close' : 'Connect'}
+                  </span>
                 </button>
 
-                {/* Inline WalletConnect setup + QR launcher when no Project ID configured */}
+                {/* Inline WalletConnect setup + QR launcher */}
                 {showWalletConnectPanel && (
                   <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-3">
                     <div className="text-xs text-slate-700 space-y-1">
-                      <div className="font-semibold text-slate-900">WalletConnect v2 & Phone QR</div>
-                      <p className="text-slate-600">
-                        Paste a free Reown/WalletConnect Project ID (from{' '}
+                      <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                        <QrCode className="w-3.5 h-3.5 text-teal-700" />
+                        <span>WalletConnect v2 & Mobile QR</span>
+                      </div>
+                      <p className="text-slate-600 leading-relaxed">
+                        Enter a free Reown Project ID from{' '}
                         <a
                           href="https://cloud.reown.com"
                           target="_blank"
@@ -574,8 +677,8 @@ export function ConnectWalletModal({
                           className="text-teal-700 underline"
                         >
                           cloud.reown.com
-                        </a>
-                        ) for live session relay, or scan the QR below from any mobile wallet camera to open Tata Explorer directly on your phone.
+                        </a>{' '}
+                        for live session pairing, or scan the QR below to open Tata Explorer directly inside your mobile wallet.
                       </p>
                     </div>
 
@@ -593,7 +696,7 @@ export function ConnectWalletModal({
                           type="text"
                           value={draftProjectId}
                           onChange={(e) => setDraftProjectId(e.target.value)}
-                          placeholder="e.g. a1b2c3d4e5f6..."
+                          placeholder="Paste Project ID from cloud.reown.com"
                           className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-700"
                         />
                         <div className="flex flex-wrap gap-2">
@@ -601,7 +704,7 @@ export function ConnectWalletModal({
                             type="button"
                             disabled={!draftProjectId.trim() || connecting}
                             onClick={() => void onConnectWalletConnect(draftProjectId)}
-                            className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md"
+                            className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md whitespace-nowrap"
                           >
                             Connect with Project ID
                           </button>
@@ -609,7 +712,7 @@ export function ConnectWalletModal({
                             <button
                               type="button"
                               onClick={() => onUpdateWcProjectId(draftProjectId)}
-                              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
+                              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md whitespace-nowrap"
                             >
                               Save ID
                             </button>
@@ -620,11 +723,14 @@ export function ConnectWalletModal({
                   </div>
                 )}
 
-                {/* Wallet Catalog (auto-connects if injected, otherwise launches mobile DApp deep link) */}
+                {/* Wallet Catalog */}
                 {WALLET_CATALOG.map((walletItem) => {
                   const injected = findInjectedMatch(walletItem);
-                  const deepLink = walletItem.buildDeepLink(autoConnectUrl);
+                  const deepLink = walletItem.buildDeepLink?.(autoConnectUrl) ?? null;
+                  const wcDeepLink = wcPairingUri && walletItem.buildWcDeepLink ? walletItem.buildWcDeepLink(wcPairingUri) : null;
+                  const isExpanded = expandedWalletId === walletItem.id;
 
+                  // Direct button if extension is injected
                   if (injected) {
                     return (
                       <button
@@ -643,112 +749,138 @@ export function ConnectWalletModal({
                             <div className="text-xs text-slate-500 truncate">Extension detected · Click to connect</div>
                           </div>
                         </div>
-                        <span className="text-xs font-semibold text-teal-700 shrink-0">Connect</span>
+                        <span className="text-xs font-semibold text-teal-700 shrink-0 whitespace-nowrap">
+                          {connecting ? 'Connecting...' : 'Connect'}
+                        </span>
                       </button>
                     );
                   }
 
+                  // On mobile (when wallet has a working universal DApp link and isn't Binance), render direct launch link
+                  if (isMobile && deepLink && !isEmbeddedIframe) {
+                    return (
+                      <a
+                        key={walletItem.id}
+                        href={deepLink}
+                        rel="noopener noreferrer"
+                        className="w-full flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 bg-white hover:border-teal-600 hover:bg-teal-50/40 transition-colors text-left"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${walletItem.badgeColor}`}>
+                            {walletItem.renderIcon()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-slate-900 truncate">{walletItem.name}</div>
+                            <div className="text-xs text-slate-500 truncate">{walletItem.subtitle}</div>
+                          </div>
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 shrink-0 whitespace-nowrap">
+                          <span>Open App</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </span>
+                      </a>
+                    );
+                  }
+
+                  // Desktop / Embedded Iframe / Binance: interactive expand panel with QR + deep link + install + WalletConnect
                   return (
-                    <a
-                      key={walletItem.id}
-                      href={deepLink}
-                      target={isEmbeddedIframe ? '_blank' : '_self'}
-                      rel="noopener noreferrer"
-                      className="w-full flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 bg-white hover:border-teal-600 hover:bg-teal-50/40 transition-colors text-left"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${walletItem.badgeColor}`}>
-                          {walletItem.renderIcon()}
+                    <div key={walletItem.id} className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                      <button
+                        type="button"
+                        disabled={connecting}
+                        onClick={() => void handleWalletCardClick(walletItem)}
+                        className="w-full flex items-center justify-between gap-3 p-3 hover:bg-teal-50/40 transition-colors text-left disabled:opacity-60"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${walletItem.badgeColor}`}>
+                            {walletItem.renderIcon()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-slate-900 truncate">{walletItem.name}</div>
+                            <div className="text-xs text-slate-500 truncate">{walletItem.subtitle}</div>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-slate-900 truncate">{walletItem.name}</div>
-                          <div className="text-xs text-slate-500 truncate">{walletItem.subtitle}</div>
+                        <span className="text-xs font-semibold text-teal-700 shrink-0 whitespace-nowrap">
+                          {isExpanded ? 'Close' : 'Connect'}
+                        </span>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="px-3.5 pb-3.5 pt-2.5 border-t border-slate-100 bg-slate-50 space-y-3">
+                          <div className="flex flex-col sm:flex-row gap-3 items-center">
+                            {expandedQrUrl && (
+                              <div className="p-2 bg-white border border-slate-200 rounded-lg shrink-0">
+                                <img
+                                  src={expandedQrUrl}
+                                  alt={`Scan to open in ${walletItem.name}`}
+                                  className="w-24 h-24"
+                                />
+                              </div>
+                            )}
+                            <div className="flex-1 w-full space-y-2 text-xs text-slate-600">
+                              <p className="leading-relaxed">
+                                {walletItem.id === 'binance'
+                                  ? 'Binance Web3 Wallet connects via its browser extension on desktop, or via WalletConnect on mobile.'
+                                  : `Extension not active in this browser window. Open ${walletItem.name} on mobile (or scan QR) to auto-connect on ${LIVE_EXPLORER_URL.replace('https://', '')}.`}
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                {wcDeepLink && (
+                                  <a
+                                    href={wcDeepLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+                                  >
+                                    <Smartphone className="w-3.5 h-3.5" />
+                                    <span>Pair in {walletItem.name} App</span>
+                                  </a>
+                                )}
+                                {deepLink && (
+                                  <a
+                                    href={deepLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    <span>Open {walletItem.name} App</span>
+                                  </a>
+                                )}
+                                <a
+                                  href={walletItem.installUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md whitespace-nowrap"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>Install Extension</span>
+                                </a>
+                                {(walletItem.buildWcDeepLink || walletItem.id === 'binance') && !wcDeepLink && (
+                                  <button
+                                    type="button"
+                                    disabled={connecting}
+                                    onClick={() => {
+                                      if (wcProjectId.trim()) {
+                                        void onConnectWalletConnect();
+                                      } else {
+                                        setExpandedWalletId(null);
+                                        setShowWalletConnectPanel(true);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md whitespace-nowrap"
+                                  >
+                                    <QrCode className="w-3.5 h-3.5" />
+                                    <span>Pair via WalletConnect</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 shrink-0">
-                        <span>Connect</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </span>
-                    </a>
+                      )}
+                    </div>
                   );
                 })}
-              </div>
-
-              {/* Watch-Only & Manual Network Setup */}
-              <div className="pt-2 border-t border-slate-200 space-y-3">
-                <button
-                  type="button"
-                  onClick={() => setShowManualTools((v) => !v)}
-                  className="w-full flex items-center justify-between text-xs font-medium text-slate-700 hover:text-slate-900 py-1"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Eye className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Watch Address (0x...) or Copy Network Settings</span>
-                  </span>
-                  <span className="text-teal-700">{showManualTools ? 'Hide' : 'Show'}</span>
-                </button>
-
-                {showManualTools && (
-                  <div className="space-y-3 p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                    <form onSubmit={handleWatchSubmit} className="space-y-2">
-                      <label className="block text-xs font-medium text-slate-700">
-                        Connect Any Wallet Address (Read-Only View)
-                      </label>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={watchAddress}
-                          onChange={(e) => setWatchAddress(e.target.value)}
-                          placeholder="0x3f48248FFE235a5205d1D781fB6c852c71fc1556"
-                          className="flex-1 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-700"
-                        />
-                        <button
-                          type="submit"
-                          className="px-3 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap"
-                        >
-                          Watch
-                        </button>
-                      </div>
-                    </form>
-
-                    <div className="pt-2 border-t border-slate-200 space-y-2 text-xs">
-                      <div className="font-medium text-slate-800 flex items-center gap-1.5">
-                        <Globe className="w-3.5 h-3.5 text-teal-700" />
-                        <span>Manual Custom Network Parameters (Any EVM Wallet)</span>
-                      </div>
-                      <div className="grid grid-cols-1 gap-1.5 font-mono text-[11px] bg-white border border-slate-200 rounded p-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">Network:</span>
-                          <span className="text-slate-900 truncate">{TATA_CHAIN_CONFIG.chainName}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">RPC URL:</span>
-                          <button
-                            type="button"
-                            onClick={() => copyText('rpc', rpcUrl)}
-                            className="text-teal-700 hover:underline truncate"
-                          >
-                            {copiedField === 'rpc' ? 'Copied RPC URL' : rpcUrl}
-                          </button>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">Chain ID:</span>
-                          <button
-                            type="button"
-                            onClick={() => copyText('cid', String(TATA_CHAIN_CONFIG.chainIdDecimal))}
-                            className="text-teal-700 hover:underline"
-                          >
-                            {copiedField === 'cid' ? 'Copied' : `${TATA_CHAIN_CONFIG.chainIdDecimal} (${TATA_CHAIN_CONFIG.chainIdHex})`}
-                          </button>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">Symbol:</span>
-                          <span className="text-slate-900">{TATA_CHAIN_CONFIG.nativeCurrency.symbol}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
               </div>
             </>
           )}
