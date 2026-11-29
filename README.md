@@ -5,7 +5,7 @@ EVM-compatible Layer-1 Proof-of-Stake blockchain ecosystem powered by **Go-Ether
 ## Network Specification
 - **Blockchain Name:** TataService Blockchain (`Tata Chain`)
 - **Native Coin:** `TATA` (18 decimals, native gas & staking coin — not an ERC-20)
-- **Chain ID:** `810161` (`0xc5c71`)
+- **Chain ID:** `810161` (`0xc5cb1`)
 - **Total Supply:** `1,000,000,000 TATA` (`10^27 Wei`)
 - **Execution Client:** Go-Ethereum (`v1.14.12`, Cancun EVM active from Block 0)
 - **Consensus Client:** Lighthouse (`v6.0.1`, PoS Altair/Bellatrix/Capella/Deneb active from Epoch 0)

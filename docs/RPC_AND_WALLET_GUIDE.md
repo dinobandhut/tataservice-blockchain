@@ -5,12 +5,12 @@
 | :--- | :--- |
 | **Network Name** | `TataService Blockchain` |
 | **New RPC URL** | `https://rpc.yourdomain.com/rpc` *(or `http://YOUR_SERVER_IP/rpc` during local/IP testing)* |
-| **Chain ID** | `810161` (`0xc5c71`) |
+| **Chain ID** | `810161` (`0xc5cb1`) |
 | **Currency Symbol** | `TATA` |
 | **Block Explorer URL** | `https://explorer.yourdomain.com` |
 
 ## Supported Public JSON-RPC Methods (`POST /rpc`)
-- `eth_chainId` → `"0xc5c71"` (`810161`)
+- `eth_chainId` → `"0xc5cb1"` (`810161`)
 - `net_version` → `"810161"`
 - `web3_clientVersion`
 - `eth_blockNumber`

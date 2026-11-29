@@ -18,7 +18,7 @@ async function rpcCall<T = unknown>(method: string, params: unknown[] = []): Pro
 
 test('Ethereum JSON-RPC Compliance Suite (Chain ID 810161)', { skip: !LIVE_ENABLED }, async () => {
   const chainId = await rpcCall<string>('eth_chainId');
-  assert.equal(chainId.toLowerCase(), '0xc5c71');
+  assert.equal(chainId.toLowerCase(), '0xc5cb1');
 
   const netVersion = await rpcCall<string>('net_version');
   assert.equal(netVersion, '810161');

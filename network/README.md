@@ -3,7 +3,7 @@
 ## Network Identity
 - **Name:** TataService Blockchain (Tata Chain)
 - **Native Coin:** `TATA` (18 decimals, `1 TATA = 10^18 Wei`)
-- **Chain ID:** `810161` (`0xc5c71`)
+- **Chain ID:** `810161` (`0xc5cb1`)
 - **Total Genesis Supply:** `1,000,000,000 TATA` (`10^27 Wei`)
 - **Execution Client:** Go-Ethereum (`geth v1.14.12`) — Cancun EVM active from Block 0
 - **Consensus Client:** Lighthouse (`v6.0.1`) — Ethereum PoS (Altair, Bellatrix, Capella, Deneb active from Epoch 0)
