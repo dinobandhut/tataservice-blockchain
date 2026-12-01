@@ -378,13 +378,25 @@ export function MiningView({
     [contractInput, effectiveRpcUrl, walletAccount]
   );
 
+  const isChainAdmin =
+    Boolean(walletAccount) && walletAccount!.toLowerCase() === TATA_CHAIN_CONFIG.ownerAddress.toLowerCase();
+  const isOwner =
+    Boolean(stats && walletAccount) && stats!.owner.toLowerCase() === walletAccount!.toLowerCase();
+  const canManagePool = isChainAdmin || isOwner;
+
   useEffect(() => {
     if (contractInput && isAddress(contractInput)) {
       void loadPoolStats(contractInput);
-    } else if (!contractInput) {
+    } else if (isChainAdmin && !contractInput) {
       setActiveTab('deploy');
     }
-  }, [walletAccount]);
+  }, [walletAccount, isChainAdmin]);
+
+  useEffect(() => {
+    if (!canManagePool && activeTab === 'deploy') {
+      setActiveTab('mine');
+    }
+  }, [canManagePool, activeTab]);
 
   const leaderboard = useMemo<LeaderboardEntry[]>(() => {
     const map = new Map<string, LeaderboardEntry>();
@@ -874,9 +886,6 @@ async function main() {
 }
 main().catch(console.error);`;
 
-  const isOwner =
-    Boolean(stats && walletAccount) && stats!.owner.toLowerCase() === walletAccount!.toLowerCase();
-
   return (
     <div className="space-y-6">
       {/* Page Header */}
@@ -963,7 +972,7 @@ main().catch(console.error);`;
       )}
 
       {/* Segmented Navigation */}
-      <div className="grid grid-cols-3 gap-1 p-1 bg-slate-200/70 rounded-lg max-w-xl">
+      <div className={`grid ${canManagePool ? 'grid-cols-3 max-w-xl' : 'grid-cols-2 max-w-md'} gap-1 p-1 bg-slate-200/70 rounded-lg`}>
         <button
           type="button"
           onClick={() => setActiveTab('mine')}
@@ -974,16 +983,18 @@ main().catch(console.error);`;
           <Pickaxe className="w-3.5 h-3.5" />
           <span>Mine TATA</span>
         </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('deploy')}
-          className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
-            activeTab === 'deploy' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Rocket className="w-3.5 h-3.5" />
-          <span>Deploy &amp; Fund</span>
-        </button>
+        {canManagePool && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('deploy')}
+            className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+              activeTab === 'deploy' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Rocket className="w-3.5 h-3.5" />
+            <span>Deploy &amp; Fund</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setActiveTab('cli')}
@@ -1002,17 +1013,39 @@ main().catch(console.error);`;
           {!stats ? (
             <div className="bg-white border border-slate-200 rounded-lg p-6 text-center space-y-3">
               <div className="text-sm font-semibold text-slate-900">No Mining Pool Loaded Yet</div>
-              <p className="text-xs text-slate-500 max-w-lg mx-auto">
-                Deploy your TataPoWMiner contract in 1 click using your TATA reserve, or paste an existing mining pool contract address above.
-              </p>
-              <button
-                type="button"
-                onClick={() => setActiveTab('deploy')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md"
-              >
-                <Rocket className="w-3.5 h-3.5" />
-                <span>Deploy &amp; Fund Mining Pool</span>
-              </button>
+              {canManagePool ? (
+                <>
+                  <p className="text-xs text-slate-500 max-w-lg mx-auto">
+                    Deploy the official TataPoWMiner contract with your 1,000,000 TATA reserve, or paste an existing pool address above.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('deploy')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md"
+                  >
+                    <Rocket className="w-3.5 h-3.5" />
+                    <span>Deploy &amp; Fund Mining Pool</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs text-slate-500 max-w-lg mx-auto">
+                    Official Mining Pool deployment is restricted to the TataService Owner wallet (
+                    <span className="font-mono text-slate-700">{shortHash(TATA_CHAIN_CONFIG.ownerAddress, 6, 4)}</span>
+                    ). Connect the owner wallet to deploy, or paste a deployed pool address above to start mining.
+                  </p>
+                  {!walletAccount && (
+                    <button
+                      type="button"
+                      onClick={onOpenWalletModal}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>Connect Wallet</span>
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           ) : (
             <>
@@ -1385,8 +1418,8 @@ main().catch(console.error);`;
         </div>
       )}
 
-      {/* TAB 2: DEPLOY & FUND MINING CONTRACT */}
-      {activeTab === 'deploy' && (
+      {/* TAB 2: DEPLOY & FUND MINING CONTRACT (OWNER ONLY) */}
+      {activeTab === 'deploy' && canManagePool && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleDeployMiner}

@@ -9,6 +9,7 @@ export const TATA_CHAIN_CONFIG = {
     decimals: 18,
   },
   totalSupplyTata: '1,000,000,000',
+  ownerAddress: (import.meta.env.VITE_TATA_OWNER_ADDRESS as string | undefined)?.trim() || '0x3f48248ffe235a5205d1d781fb6c852c71fc1556',
   defaultRpcPath: '/rpc',
   defaultApiPath: '/api/v1',
 };
