@@ -45,6 +45,8 @@ export function saveEndpoints(rpcUrl: string, apiUrl: string): void {
   window.localStorage.setItem(STORAGE_API_KEY, apiUrl.trim());
 }
 
+const STORAGE_MINER_ADDRESS_KEY = 'tataservice_pow_miner_address';
+
 export function getSavedWalletConnectProjectId(): string {
   const envId = (import.meta.env.VITE_WALLETCONNECT_PROJECT_ID as string | undefined)?.trim() || '';
   if (typeof window === 'undefined') return envId || DEFAULT_WALLETCONNECT_PROJECT_ID;
@@ -62,5 +64,27 @@ export function saveWalletConnectProjectId(projectId: string): void {
     window.localStorage.setItem(STORAGE_WC_PROJECT_ID_KEY, trimmed);
   } else {
     window.localStorage.removeItem(STORAGE_WC_PROJECT_ID_KEY);
+  }
+}
+
+export function getSavedMinerAddress(): string {
+  const envAddr = (import.meta.env.VITE_TATA_MINER_ADDRESS as string | undefined)?.trim() || '';
+  if (typeof window === 'undefined') return envAddr;
+  const params = new URLSearchParams(window.location.search);
+  const queryAddr = params.get('miner')?.trim() || '';
+  if (/^0x[0-9a-fA-F]{40}$/.test(queryAddr)) {
+    window.localStorage.setItem(STORAGE_MINER_ADDRESS_KEY, queryAddr);
+    return queryAddr;
+  }
+  return window.localStorage.getItem(STORAGE_MINER_ADDRESS_KEY)?.trim() || envAddr;
+}
+
+export function saveMinerAddress(address: string): void {
+  if (typeof window === 'undefined') return;
+  const trimmed = address.trim();
+  if (trimmed) {
+    window.localStorage.setItem(STORAGE_MINER_ADDRESS_KEY, trimmed);
+  } else {
+    window.localStorage.removeItem(STORAGE_MINER_ADDRESS_KEY);
   }
 }

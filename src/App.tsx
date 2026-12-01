@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, RefreshCw, Search, Settings2, Wallet } from 'lucide-react';
+import { ArrowLeftRight, Pickaxe, RefreshCw, Search, Settings2, Wallet } from 'lucide-react';
 import { TATA_CHAIN_CONFIG, getSavedEndpoints, saveEndpoints } from './config/chain';
 import { useMetaMask } from './hooks/useMetaMask';
 import {
@@ -23,6 +23,7 @@ import {
 import { ContractsView, ValidatorsView } from './components/ContractsAndValidators';
 import { ConnectWalletModal } from './components/ConnectWalletModal';
 import { TokenTransferView } from './components/TokenTransferView';
+import { MiningView } from './components/MiningView';
 import { shortHash } from './components/Formatters';
 
 type ActiveRoute =
@@ -34,7 +35,18 @@ type ActiveRoute =
   | { view: 'address'; address: string }
   | { view: 'contracts' }
   | { view: 'validators' }
-  | { view: 'transfer'; recipient?: string };
+  | { view: 'transfer'; recipient?: string }
+  | { view: 'mining' };
+
+function getInitialRoute(): ActiveRoute {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('miner')) {
+      return { view: 'mining' };
+    }
+  }
+  return { view: 'overview' };
+}
 
 export default function App() {
   const initialEndpoints = useMemo(() => getSavedEndpoints(), []);
@@ -44,7 +56,7 @@ export default function App() {
   const [draftRpc, setDraftRpc] = useState(initialEndpoints.rpcUrl);
   const [draftApi, setDraftApi] = useState(initialEndpoints.apiUrl);
 
-  const [route, setRoute] = useState<ActiveRoute>({ view: 'overview' });
+  const [route, setRoute] = useState<ActiveRoute>(() => getInitialRoute());
   const [searchQuery, setSearchQuery] = useState('');
   const [searchError, setSearchError] = useState<string | null>(null);
 
@@ -208,6 +220,18 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setRoute({ view: 'mining' })}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                route.view === 'mining'
+                  ? 'bg-teal-700 text-white border-teal-700'
+                  : 'bg-teal-50 text-teal-800 hover:bg-teal-100 border-teal-200'
+              }`}
+            >
+              <Pickaxe className="w-3.5 h-3.5" />
+              <span>Mine TATA</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setRoute({ view: 'transfer' })}
               className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
                 route.view === 'transfer'
@@ -254,6 +278,7 @@ export default function App() {
           {(
             [
               ['overview', 'Overview'],
+              ['mining', 'Mine TATA'],
               ['transfer', 'Send / Receive'],
               ['blocks', 'Blocks'],
               ['transactions', 'Transactions'],
@@ -420,6 +445,22 @@ export default function App() {
             isTataNetwork={wallet.isTataNetwork}
             balanceTata={wallet.balanceTata}
             initialRecipient={route.recipient}
+            onOpenWalletModal={() => wallet.openModal()}
+            onSwitchToTataChain={wallet.addOrSwitchTataChain}
+            onRefreshWallet={() => wallet.refreshWalletInfo()}
+            onSelectTx={(hash) => setRoute({ view: 'tx', hash })}
+            onSelectAddress={(addr) => setRoute({ view: 'address', address: addr })}
+          />
+        )}
+
+        {route.view === 'mining' && (
+          <MiningView
+            rpcUrl={rpcUrl}
+            walletAccount={wallet.account}
+            activeProvider={wallet.activeProvider}
+            isReadOnly={wallet.isReadOnly}
+            isTataNetwork={wallet.isTataNetwork}
+            balanceTata={wallet.balanceTata}
             onOpenWalletModal={() => wallet.openModal()}
             onSwitchToTataChain={wallet.addOrSwitchTataChain}
             onRefreshWallet={() => wallet.refreshWalletInfo()}
