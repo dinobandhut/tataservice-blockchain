@@ -4,7 +4,8 @@ pragma solidity ^0.8.24;
 /// @title TataPoWMiner
 /// @notice On-chain Proof-of-Work (PoW) native TATA mining contract for TataService Blockchain (Chain ID 810161).
 ///         - Preserves the fixed 1,000,000,000 TATA supply cap: rewards are paid strictly from the funded reserve.
-///         - Miners compute keccak256(abi.encodePacked(challengeNumber, miner, nonce)) <= miningTarget.
+///         - Miners compute keccak256(abi.encodePacked(challengeNumber, beneficiary, nonce)) <= miningTarget.
+///         - Supports both direct mine(nonce) and anti-MEV mineFor(beneficiary, nonce) for automated workers.
 ///         - Automatically adjusts difficulty every 10 mined blocks and halves rewards on a configurable interval.
 contract TataPoWMiner {
     uint256 public constant MAX_TARGET = 2 ** 244;
@@ -73,7 +74,9 @@ contract TataPoWMiner {
         targetBlockTime = _targetBlockTimeSeconds;
         miningTarget = _initialTarget;
         lastDifficultyAdjustmentTime = block.timestamp;
-        challengeNumber = keccak256(abi.encodePacked(blockhash(block.number - 1), address(this), block.chainid, block.timestamp));
+        challengeNumber = keccak256(
+            abi.encodePacked(blockhash(block.number - 1), address(this), block.chainid, block.timestamp)
+        );
 
         if (msg.value > 0) {
             emit PoolFunded(msg.sender, msg.value, msg.value);
@@ -142,19 +145,28 @@ contract TataPoWMiner {
     }
 
     function mine(uint256 nonce) external nonReentrant returns (uint256 rewardPaid) {
+        return _mine(msg.sender, nonce);
+    }
+
+    function mineFor(address beneficiary, uint256 nonce) external nonReentrant returns (uint256 rewardPaid) {
+        require(beneficiary != address(0), "TataPoWMiner: zero beneficiary");
+        return _mine(beneficiary, nonce);
+    }
+
+    function _mine(address beneficiary, uint256 nonce) internal returns (uint256 rewardPaid) {
         require(!paused, "TataPoWMiner: mining paused");
 
         uint256 reward = getMiningReward();
         require(reward > 0, "TataPoWMiner: mining pool empty");
 
-        bytes32 digest = keccak256(abi.encodePacked(challengeNumber, msg.sender, nonce));
+        bytes32 digest = keccak256(abi.encodePacked(challengeNumber, beneficiary, nonce));
         require(uint256(digest) <= miningTarget, "TataPoWMiner: hash above target");
 
         epochCount += 1;
         totalMinedTata += reward;
-        minedCountOf[msg.sender] += 1;
-        minedAmountOf[msg.sender] += reward;
-        lastMiner = msg.sender;
+        minedCountOf[beneficiary] += 1;
+        minedAmountOf[beneficiary] += reward;
+        lastMiner = beneficiary;
         lastMinedAt = block.timestamp;
 
         if (epochCount % BLOCKS_PER_READJUSTMENT == 0) {
@@ -162,12 +174,12 @@ contract TataPoWMiner {
         }
 
         challengeNumber = keccak256(
-            abi.encodePacked(digest, blockhash(block.number - 1), block.timestamp, epochCount, msg.sender)
+            abi.encodePacked(digest, blockhash(block.number - 1), block.timestamp, epochCount, beneficiary)
         );
 
-        emit Mined(msg.sender, epochCount, reward, nonce, digest, miningTarget);
+        emit Mined(beneficiary, epochCount, reward, nonce, digest, miningTarget);
 
-        (bool ok, ) = payable(msg.sender).call{value: reward}("");
+        (bool ok, ) = payable(beneficiary).call{value: reward}("");
         require(ok, "TataPoWMiner: reward transfer failed");
 
         return reward;
@@ -180,7 +192,6 @@ contract TataPoWMiner {
             elapsed = 1;
         }
 
-        // Clamp adjustment ratio to [1/4, 4] to prevent sudden difficulty swings
         if (elapsed < expected / 4) {
             elapsed = expected / 4;
         } else if (elapsed > expected * 4) {

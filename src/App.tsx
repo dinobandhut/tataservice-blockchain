@@ -1,5 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Pickaxe, RefreshCw, Search, Settings2, Wallet } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Boxes,
+  FileCode2,
+  LayoutDashboard,
+  ListOrdered,
+  Menu,
+  Pickaxe,
+  RefreshCw,
+  Search,
+  Settings2,
+  ShieldCheck,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { TATA_CHAIN_CONFIG, getSavedEndpoints, saveEndpoints } from './config/chain';
 import { useMetaMask } from './hooks/useMetaMask';
 import {
@@ -53,6 +67,7 @@ export default function App() {
   const [rpcUrl, setRpcUrl] = useState(initialEndpoints.rpcUrl);
   const [apiUrl, setApiUrl] = useState(initialEndpoints.apiUrl);
   const [showConfig, setShowConfig] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [draftRpc, setDraftRpc] = useState(initialEndpoints.rpcUrl);
   const [draftApi, setDraftApi] = useState(initialEndpoints.apiUrl);
 
@@ -139,23 +154,34 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand mark + wordmark */}
-          <button
-            type="button"
-            onClick={() => setRoute({ view: 'overview' })}
-            className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-          >
-            <img
-              src={TATA_CHAIN_CONFIG.logoUrl}
-              alt="TataService Blockchain"
-              className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
-            />
-            <span>Tata Explorer</span>
-          </button>
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
+          {/* Zone 1: Top-left 3-line menu button + Brand mark + wordmark */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 transition-colors shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
 
-          {/* Zone 2: 5 concise single-line nav links */}
+            <button
+              type="button"
+              onClick={() => setRoute({ view: 'overview' })}
+              className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            >
+              <img
+                src={TATA_CHAIN_CONFIG.logoUrl}
+                alt="TataService Blockchain"
+                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+              />
+              <span>Tata Explorer</span>
+            </button>
+          </div>
+
+          {/* Zone 2: 5 concise single-line nav links on desktop */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
             {(
               [
@@ -195,10 +221,126 @@ export default function App() {
         </div>
       </header>
 
-      {/* Workspace Search & Network Toolbar */}
+      {/* Top-Left Slide-Over Menu Drawer */}
+      {menuOpen && (
+        <div className="fixed inset-0 z-50 flex">
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
+            onClick={() => setMenuOpen(false)}
+          />
+          <aside className="relative w-72 max-w-[85vw] bg-white h-full shadow-xl border-r border-slate-200 flex flex-col z-10">
+            <div className="px-4 h-16 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2.5 font-display text-base font-bold text-slate-900">
+                <img
+                  src={TATA_CHAIN_CONFIG.logoUrl}
+                  alt="TATA"
+                  className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
+                />
+                <span>Tata Explorer</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMenuOpen(false)}
+                aria-label="Close navigation menu"
+                className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-6">
+              {/* Primary Navigation & Tools */}
+              <div className="space-y-1">
+                <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Explorer &amp; Tools
+                </div>
+                {(
+                  [
+                    ['overview', 'Overview', LayoutDashboard],
+                    ['mining', 'Mine TATA', Pickaxe],
+                    ['transfer', 'Send / Receive', ArrowLeftRight],
+                    ['blocks', 'Blocks', Boxes],
+                    ['transactions', 'Transactions', ListOrdered],
+                    ['contracts', 'Contracts', FileCode2],
+                    ['validators', 'Validators', ShieldCheck],
+                  ] as const
+                ).map(([key, label, Icon]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setRoute({ view: key });
+                      setMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-md transition-colors text-left ${
+                      route.view === key
+                        ? 'bg-teal-50 text-teal-800 border border-teal-200'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 shrink-0 ${route.view === key ? 'text-teal-700' : 'text-slate-500'}`} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Network & Actions */}
+              <div className="space-y-2 pt-4 border-t border-slate-200">
+                <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Network &amp; Settings
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void wallet.addOrSwitchTataChain();
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md transition-colors text-left"
+                >
+                  <img
+                    src={TATA_CHAIN_CONFIG.logoUrl}
+                    alt="TATA"
+                    className="w-4 h-4 rounded-full object-cover shrink-0"
+                  />
+                  <span>
+                    {wallet.isTataNetwork && !wallet.isReadOnly ? 'Wallet: Chain 810161 Active' : 'Add TATA to Wallet'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowConfig((v) => !v);
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-md transition-colors text-left"
+                >
+                  <Settings2 className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>Node RPC</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadData();
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-md transition-colors text-left"
+                >
+                  <RefreshCw className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Clean Search Bar Only */}
       <div className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-col lg:flex-row lg:items-center gap-3 justify-between">
-          <form onSubmit={handleSearch} className="flex-1 flex items-center gap-2 max-w-2xl">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-2">
+          <form onSubmit={handleSearch} className="flex-1 flex items-center gap-2 max-w-3xl">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -216,85 +358,6 @@ export default function App() {
               Lookup
             </button>
           </form>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setRoute({ view: 'mining' })}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                route.view === 'mining'
-                  ? 'bg-teal-700 text-white border-teal-700'
-                  : 'bg-teal-50 text-teal-800 hover:bg-teal-100 border-teal-200'
-              }`}
-            >
-              <Pickaxe className="w-3.5 h-3.5" />
-              <span>Mine TATA</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRoute({ view: 'transfer' })}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                route.view === 'transfer'
-                  ? 'bg-teal-700 text-white border-teal-700'
-                  : 'bg-teal-50 text-teal-800 hover:bg-teal-100 border-teal-200'
-              }`}
-            >
-              <ArrowLeftRight className="w-3.5 h-3.5" />
-              <span>Send / Receive</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void wallet.addOrSwitchTataChain()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md whitespace-nowrap"
-            >
-              <img
-                src={TATA_CHAIN_CONFIG.logoUrl}
-                alt="TATA"
-                className="w-4 h-4 rounded-full object-cover shrink-0"
-              />
-              <span>{wallet.isTataNetwork && !wallet.isReadOnly ? 'Wallet: Chain 810161 Active' : 'Add TATA to Wallet'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowConfig((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md whitespace-nowrap"
-            >
-              <Settings2 className="w-3.5 h-3.5" />
-              <span>Node RPC</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadData()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md whitespace-nowrap"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Refresh</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile Nav Row */}
-        <div className="md:hidden border-t border-slate-100 px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-medium text-slate-600">
-          {(
-            [
-              ['overview', 'Overview'],
-              ['mining', 'Mine TATA'],
-              ['transfer', 'Send / Receive'],
-              ['blocks', 'Blocks'],
-              ['transactions', 'Transactions'],
-              ['contracts', 'Contracts'],
-              ['validators', 'Validators'],
-            ] as const
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setRoute({ view: k })}
-              className={`whitespace-nowrap ${route.view === k ? 'text-teal-700 font-semibold' : ''}`}
-            >
-              {label}
-            </button>
-          ))}
         </div>
 
         {searchError && (

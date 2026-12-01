@@ -1,20 +1,22 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BrowserProvider,
   Contract,
   ContractFactory,
   JsonRpcProvider,
+  Wallet as EthersWallet,
   formatEther,
   getAddress,
   isAddress,
   parseEther,
-  solidityPackedKeccak256,
 } from 'ethers';
 import {
+  Award,
   Check,
   Copy,
   Cpu,
   Flame,
+  KeyRound,
   Network,
   Pause,
   Pickaxe,
@@ -25,11 +27,14 @@ import {
   Share2,
   Terminal,
   Wallet,
+  Zap,
 } from 'lucide-react';
 import { TATA_CHAIN_CONFIG, getSavedMinerAddress, saveMinerAddress } from '../config/chain';
 import { TATA_POW_MINER_ABI, TATA_POW_MINER_BYTECODE } from '../contracts/tataPoWMinerArtifact';
 import { EthereumProvider } from '../hooks/useMetaMask';
 import { shortHash } from './Formatters';
+
+const STORAGE_WORKER_KEY = 'tataservice_pow_worker_pk';
 
 interface MiningPoolStats {
   address: string;
@@ -57,6 +62,12 @@ interface MinedLogEntry {
   blockNumber: number;
 }
 
+interface LeaderboardEntry {
+  miner: string;
+  blocks: number;
+  totalWei: bigint;
+}
+
 const DIFFICULTY_PRESETS = {
   easy: {
     label: 'Easy (Phone & Browser ~1-3s)',
@@ -71,6 +82,12 @@ const DIFFICULTY_PRESETS = {
     target: (2n ** 232n).toString(),
   },
 } as const;
+
+function loadOrGetWorkerKey(): string | null {
+  if (typeof window === 'undefined') return null;
+  const saved = window.localStorage.getItem(STORAGE_WORKER_KEY)?.trim();
+  return saved && /^0x[0-9a-fA-F]{64}$/.test(saved) ? saved : null;
+}
 
 export function MiningView({
   rpcUrl,
@@ -105,9 +122,12 @@ export function MiningView({
   const [poolError, setPoolError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Live Browser PoW Miner state
+  // Multi-thread Web Worker state
+  const maxHardwareThreads =
+    typeof navigator !== 'undefined' ? Math.min(8, Math.max(2, navigator.hardwareConcurrency || 4)) : 4;
+  const [threadCount, setThreadCount] = useState<number>(() => Math.min(4, maxHardwareThreads));
   const [isMining, setIsMining] = useState(false);
-  const [autoSubmit, setAutoSubmit] = useState(true);
+  const [continuousMode, setContinuousMode] = useState(true);
   const [hashRate, setHashRate] = useState<number>(0);
   const [hashesChecked, setHashesChecked] = useState<number>(0);
   const [foundSolution, setFoundSolution] = useState<{
@@ -122,8 +142,16 @@ export function MiningView({
   } | null>(null);
   const [claiming, setClaiming] = useState(false);
 
-  const miningLoopRef = useRef(false);
+  // Auto-Mine Gas Worker Key (zero-popup continuous mining via mineFor)
+  const [workerPk, setWorkerPk] = useState<string | null>(() => loadOrGetWorkerKey());
+  const [workerBalanceTata, setWorkerBalanceTata] = useState<string | null>(null);
+  const [useAutoGasKey, setUseAutoGasKey] = useState<boolean>(() => Boolean(loadOrGetWorkerKey()));
+  const [toppingUpGas, setToppingUpGas] = useState(false);
+
+  const workersRef = useRef<Worker[]>([]);
+  const shouldKeepMiningRef = useRef(false);
   const statsRef = useRef<MiningPoolStats | null>(null);
+  const startWorkersRef = useRef<((pool: MiningPoolStats) => void) | null>(null);
 
   // Deploy & Fund form state
   const [deployReward, setDeployReward] = useState('10');
@@ -138,7 +166,7 @@ export function MiningView({
     address?: string;
   } | null>(null);
 
-  // Add funding state
+  // Add funding & admin state
   const [fundAmount, setFundAmount] = useState('500');
   const [funding, setFunding] = useState(false);
   const [adminActionMsg, setAdminActionMsg] = useState<string | null>(null);
@@ -152,6 +180,35 @@ export function MiningView({
     return rpcUrl;
   })();
 
+  const workerAddress = useMemo(() => {
+    if (!workerPk) return null;
+    try {
+      return new EthersWallet(workerPk).address;
+    } catch {
+      return null;
+    }
+  }, [workerPk]);
+
+  const refreshWorkerBalance = useCallback(async () => {
+    if (!workerAddress) {
+      setWorkerBalanceTata(null);
+      return;
+    }
+    try {
+      const provider = new JsonRpcProvider(effectiveRpcUrl, TATA_CHAIN_CONFIG.chainIdDecimal, {
+        staticNetwork: true,
+      });
+      const bal = await provider.getBalance(workerAddress);
+      setWorkerBalanceTata(formatEther(bal));
+    } catch {
+      setWorkerBalanceTata(null);
+    }
+  }, [effectiveRpcUrl, workerAddress]);
+
+  useEffect(() => {
+    void refreshWorkerBalance();
+  }, [refreshWorkerBalance]);
+
   const copyWithFeedback = async (key: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -162,18 +219,43 @@ export function MiningView({
     }
   };
 
+  const terminateWorkers = useCallback(() => {
+    for (const w of workersRef.current) {
+      try {
+        w.postMessage({ type: 'stop' });
+        w.terminate();
+      } catch {
+        // Ignore termination failures
+      }
+    }
+    workersRef.current = [];
+  }, []);
+
+  const stopMining = useCallback(() => {
+    shouldKeepMiningRef.current = false;
+    terminateWorkers();
+    setIsMining(false);
+  }, [terminateWorkers]);
+
+  useEffect(() => {
+    return () => {
+      shouldKeepMiningRef.current = false;
+      terminateWorkers();
+    };
+  }, [terminateWorkers]);
+
   const loadPoolStats = useCallback(
-    async (targetAddr?: string) => {
+    async (targetAddr?: string): Promise<MiningPoolStats | null> => {
       const addrToLoad = (targetAddr ?? contractInput).trim();
       if (!addrToLoad) {
         setStats(null);
         setRecentMined([]);
-        return;
+        return null;
       }
       if (!isAddress(addrToLoad)) {
         setPoolError('Enter a valid 42-character 0x TataPoWMiner contract address.');
         setStats(null);
-        return;
+        return null;
       }
 
       const checksum = getAddress(addrToLoad);
@@ -224,11 +306,10 @@ export function MiningView({
         saveMinerAddress(checksum);
         setContractInput(checksum);
 
-        // Respect 2,000-block eth_getLogs cap on RPC gateway
-        const fromBlock = Math.max(0, latestBlock - 1500);
+        const fromBlock = Math.max(0, latestBlock - 1800);
         const logs = await minerContract.queryFilter('Mined', fromBlock, latestBlock).catch(() => []);
         const parsedLogs: MinedLogEntry[] = logs
-          .slice(-15)
+          .slice(-50)
           .reverse()
           .map((ev) => {
             const log = ev as unknown as {
@@ -246,9 +327,11 @@ export function MiningView({
             };
           });
         setRecentMined(parsedLogs);
+        return nextStats;
       } catch (err) {
         setStats(null);
         setPoolError(err instanceof Error ? err.message : 'Unable to load mining pool contract.');
+        return null;
       } finally {
         setLoadingPool(false);
       }
@@ -264,76 +347,216 @@ export function MiningView({
     }
   }, [walletAccount]);
 
-  const stopMining = useCallback(() => {
-    miningLoopRef.current = false;
-    setIsMining(false);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      miningLoopRef.current = false;
-    };
-  }, []);
+  const leaderboard = useMemo<LeaderboardEntry[]>(() => {
+    const map = new Map<string, LeaderboardEntry>();
+    for (const entry of recentMined) {
+      const key = entry.miner.toLowerCase();
+      const prev = map.get(key);
+      if (prev) {
+        prev.blocks += 1;
+        prev.totalWei += entry.rewardWei;
+      } else {
+        map.set(key, { miner: entry.miner, blocks: 1, totalWei: entry.rewardWei });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.blocks - a.blocks || Number(b.totalWei - a.totalWei));
+  }, [recentMined]);
 
   const submitMinedNonce = useCallback(
-    async (nonceStr: string, poolAddr: string): Promise<boolean> => {
-      if (!activeProvider || !walletAccount || isReadOnly) {
-        setMiningMessage({ type: 'error', text: 'Connect a signing wallet first to claim block rewards.' });
-        onOpenWalletModal();
-        return false;
-      }
-      if (!isTataNetwork) {
-        setMiningMessage({
-          type: 'error',
-          text: 'Switch your wallet to TataService Blockchain (Chain 810161) first.',
-        });
-        return false;
-      }
+    async (nonceStr: string, poolAddr: string, autoMode: boolean): Promise<boolean> => {
+      if (!walletAccount) return false;
+      const beneficiary = getAddress(walletAccount);
 
       setClaiming(true);
-      setMiningMessage({
-        type: 'info',
-        text: `Block found (nonce ${nonceStr})! Confirm transaction in your wallet to claim TATA...`,
-      });
-
       try {
-        const browserProv = new BrowserProvider(activeProvider);
-        const signer = await browserProv.getSigner();
-        const contract = new Contract(poolAddr, TATA_POW_MINER_ABI, signer);
-        const tx = await contract.mine(BigInt(nonceStr));
-        setMiningMessage({
-          type: 'info',
-          text: `Mining claim submitted (${shortHash(tx.hash)}). Waiting for confirmation...`,
-          txHash: tx.hash,
-        });
-        await tx.wait(1);
-        setMiningMessage({
-          type: 'success',
-          text: `Block mined successfully! TATA reward sent to your wallet.`,
-          txHash: tx.hash,
-        });
+        if (autoMode && workerPk) {
+          const rpcProv = new JsonRpcProvider(effectiveRpcUrl, TATA_CHAIN_CONFIG.chainIdDecimal, {
+            staticNetwork: true,
+          });
+          const gasWallet = new EthersWallet(workerPk, rpcProv);
+          const gasBal = await rpcProv.getBalance(gasWallet.address);
+          if (gasBal < parseEther('0.0005')) {
+            throw new Error(
+              `Auto-Miner Gas Key (${shortHash(gasWallet.address, 6, 4)}) needs at least 0.001 TATA for gas.`
+            );
+          }
+
+          setMiningMessage({
+            type: 'info',
+            text: `Block found (nonce ${nonceStr})! Auto-claiming directly to ${shortHash(beneficiary, 6, 4)}...`,
+          });
+
+          const minerContract = new Contract(poolAddr, TATA_POW_MINER_ABI, gasWallet);
+          const tx = await minerContract.mineFor(beneficiary, BigInt(nonceStr));
+          setMiningMessage({
+            type: 'info',
+            text: `Auto-claim tx ${shortHash(tx.hash)} submitted. Waiting for confirmation...`,
+            txHash: tx.hash,
+          });
+          await tx.wait(1);
+          setMiningMessage({
+            type: 'success',
+            text: `Block mined & reward sent straight to ${shortHash(beneficiary, 6, 4)}!`,
+            txHash: tx.hash,
+          });
+        } else {
+          if (!activeProvider || isReadOnly) {
+            setMiningMessage({ type: 'error', text: 'Connect a signing wallet first to claim block rewards.' });
+            onOpenWalletModal();
+            return false;
+          }
+          if (!isTataNetwork) {
+            setMiningMessage({
+              type: 'error',
+              text: 'Switch your wallet to TataService Blockchain (Chain 810161) first.',
+            });
+            return false;
+          }
+
+          setMiningMessage({
+            type: 'info',
+            text: `Block found (nonce ${nonceStr})! Confirm transaction in your wallet to claim TATA...`,
+          });
+
+          const browserProv = new BrowserProvider(activeProvider);
+          const signer = await browserProv.getSigner();
+          const contract = new Contract(poolAddr, TATA_POW_MINER_ABI, signer);
+          const tx = await contract.mine(BigInt(nonceStr));
+          setMiningMessage({
+            type: 'info',
+            text: `Mining claim submitted (${shortHash(tx.hash)}). Waiting for confirmation...`,
+            txHash: tx.hash,
+          });
+          await tx.wait(1);
+          setMiningMessage({
+            type: 'success',
+            text: `Block mined successfully! TATA reward sent to your wallet.`,
+            txHash: tx.hash,
+          });
+        }
+
         setFoundSolution(null);
-        await Promise.all([loadPoolStats(poolAddr), onRefreshWallet()]);
+        const [freshStats] = await Promise.all([
+          loadPoolStats(poolAddr),
+          onRefreshWallet(),
+          refreshWorkerBalance(),
+        ]);
+
+        if (
+          shouldKeepMiningRef.current &&
+          continuousMode &&
+          freshStats &&
+          !freshStats.paused &&
+          freshStats.poolBalanceWei > 0n
+        ) {
+          startWorkersRef.current?.(freshStats);
+        } else {
+          shouldKeepMiningRef.current = false;
+          setIsMining(false);
+        }
         return true;
       } catch (err) {
         setMiningMessage({
           type: 'error',
           text: err instanceof Error ? err.message : 'Mining transaction cancelled or failed.',
         });
+        shouldKeepMiningRef.current = false;
+        setIsMining(false);
         return false;
       } finally {
         setClaiming(false);
       }
     },
-    [activeProvider, walletAccount, isReadOnly, isTataNetwork, onOpenWalletModal, loadPoolStats, onRefreshWallet]
+    [
+      walletAccount,
+      workerPk,
+      effectiveRpcUrl,
+      activeProvider,
+      isReadOnly,
+      isTataNetwork,
+      onOpenWalletModal,
+      loadPoolStats,
+      onRefreshWallet,
+      refreshWorkerBalance,
+      continuousMode,
+    ]
   );
 
-  const startMining = async () => {
+  const startWorkers = useCallback(
+    (pool: MiningPoolStats) => {
+      if (!walletAccount) return;
+      terminateWorkers();
+
+      const beneficiary = getAddress(walletAccount);
+      const count = Math.max(1, Math.min(8, threadCount));
+      const seedOffset = BigInt(Math.floor(Math.random() * 10_000_000_000)).toString();
+      const startedAt = performance.now();
+      let totalHashes = 0;
+
+      setIsMining(true);
+      setHashesChecked(0);
+      setHashRate(0);
+      setFoundSolution(null);
+
+      let solved = false;
+      for (let i = 0; i < count; i++) {
+        const worker = new Worker(new URL('../workers/powMiner.worker.ts', import.meta.url), {
+          type: 'module',
+        });
+
+        worker.onmessage = (event: MessageEvent<{ type: string; nonce?: string; digest?: string; hashesDelta?: number }>) => {
+          const data = event.data;
+          if (data.type === 'progress') {
+            totalHashes += data.hashesDelta ?? 0;
+            const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+            setHashesChecked(totalHashes);
+            setHashRate(Math.round(totalHashes / elapsedSec));
+          } else if (data.type === 'found' && !solved && data.nonce && data.digest) {
+            solved = true;
+            totalHashes += data.hashesDelta ?? 0;
+            setHashesChecked(totalHashes);
+            terminateWorkers();
+            setFoundSolution({ nonce: data.nonce, digest: data.digest, challenge: pool.challengeNumber });
+            setIsMining(false);
+
+            const canAutoClaim = (useAutoGasKey && Boolean(workerPk)) || continuousMode;
+            if (canAutoClaim) {
+              void submitMinedNonce(data.nonce, pool.address, useAutoGasKey && Boolean(workerPk));
+            } else {
+              setMiningMessage({
+                type: 'success',
+                text: `Valid block found after ${totalHashes.toLocaleString()} hashes! Click Claim Block Reward below.`,
+              });
+            }
+          }
+        };
+
+        worker.postMessage({
+          type: 'start',
+          challenge: pool.challengeNumber,
+          beneficiary,
+          target: pool.miningTarget.toString(),
+          workerIndex: i,
+          totalWorkers: count,
+          seedOffset,
+        });
+
+        workersRef.current.push(worker);
+      }
+    },
+    [walletAccount, threadCount, terminateWorkers, useAutoGasKey, workerPk, continuousMode, submitMinedNonce]
+  );
+
+  useEffect(() => {
+    startWorkersRef.current = startWorkers;
+  }, [startWorkers]);
+
+  const handleStartMining = async () => {
     if (!stats) {
       setMiningMessage({ type: 'error', text: 'Load or deploy a TataPoWMiner contract first.' });
       return;
     }
-    if (!walletAccount || isReadOnly) {
+    if (!walletAccount || (isReadOnly && !(useAutoGasKey && workerPk))) {
       setMiningMessage({ type: 'error', text: 'Connect your wallet first so mined rewards go to your address.' });
       onOpenWalletModal();
       return;
@@ -347,64 +570,62 @@ export function MiningView({
       return;
     }
 
-    setFoundSolution(null);
-    setMiningMessage({ type: 'info', text: 'Hashing live Proof-of-Work challenges in browser...' });
-    setHashesChecked(0);
-    setHashRate(0);
-    setIsMining(true);
-    miningLoopRef.current = true;
+    shouldKeepMiningRef.current = true;
+    setMiningMessage({
+      type: 'info',
+      text: `Mining live on ${threadCount} CPU Web Worker thread${threadCount > 1 ? 's' : ''}...`,
+    });
+    startWorkers(stats);
+  };
 
-    const minerAddress = getAddress(walletAccount);
-    const challenge = stats.challengeNumber;
-    const target = stats.miningTarget;
-    const poolAddr = stats.address;
+  const handleGenerateWorkerKey = () => {
+    const randomWallet = EthersWallet.createRandom();
+    window.localStorage.setItem(STORAGE_WORKER_KEY, randomWallet.privateKey);
+    setWorkerPk(randomWallet.privateKey);
+    setUseAutoGasKey(true);
+    setMiningMessage({
+      type: 'info',
+      text: `Created Auto-Miner Gas Key (${shortHash(randomWallet.address, 8, 6)}). Fund it with 0.05 TATA for automatic zero-popup mining.`,
+    });
+  };
 
-    let nonce = BigInt(Math.floor(Math.random() * 1_000_000_000));
-    let totalChecked = 0;
-    const startMs = performance.now();
-
-    const runChunk = async () => {
-      if (!miningLoopRef.current) return;
-
-      const chunkSize = 250;
-      for (let i = 0; i < chunkSize; i++) {
-        if (!miningLoopRef.current) return;
-        const digest = solidityPackedKeccak256(
-          ['bytes32', 'address', 'uint256'],
-          [challenge, minerAddress, nonce]
-        );
-        totalChecked += 1;
-
-        if (BigInt(digest) <= target) {
-          miningLoopRef.current = false;
-          setIsMining(false);
-          setHashesChecked(totalChecked);
-          const winningNonce = nonce.toString();
-          setFoundSolution({ nonce: winningNonce, digest, challenge });
-
-          if (autoSubmit) {
-            await submitMinedNonce(winningNonce, poolAddr);
-          } else {
-            setMiningMessage({
-              type: 'success',
-              text: `Valid PoW block found after ${totalChecked.toLocaleString()} hashes! Click Claim Block Reward below.`,
-            });
-          }
-          return;
-        }
-        nonce += 1n;
-      }
-
-      const elapsedSec = Math.max(0.05, (performance.now() - startMs) / 1000);
-      setHashesChecked(totalChecked);
-      setHashRate(Math.round(totalChecked / elapsedSec));
-
-      window.setTimeout(() => {
-        void runChunk();
-      }, 0);
-    };
-
-    void runChunk();
+  const handleTopUpWorkerGas = async () => {
+    if (!workerAddress || !activeProvider || !walletAccount || isReadOnly) {
+      onOpenWalletModal();
+      return;
+    }
+    if (!isTataNetwork) {
+      await onSwitchToTataChain();
+      return;
+    }
+    setToppingUpGas(true);
+    try {
+      const browserProv = new BrowserProvider(activeProvider);
+      const signer = await browserProv.getSigner();
+      const tx = await signer.sendTransaction({
+        to: workerAddress,
+        value: parseEther('0.05'),
+      });
+      setMiningMessage({
+        type: 'info',
+        text: `Sending 0.05 TATA gas to Auto-Miner key (${shortHash(tx.hash)})...`,
+        txHash: tx.hash,
+      });
+      await tx.wait(1);
+      setMiningMessage({
+        type: 'success',
+        text: `Auto-Miner Gas Key funded with 0.05 TATA! Enable Auto-Miner and press Start Mining TATA.`,
+        txHash: tx.hash,
+      });
+      await Promise.all([refreshWorkerBalance(), onRefreshWallet()]);
+    } catch (err) {
+      setMiningMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gas top-up cancelled or failed.',
+      });
+    } finally {
+      setToppingUpGas(false);
+    }
   };
 
   const handleDeployMiner = async (e: React.FormEvent) => {
@@ -519,23 +740,25 @@ export function MiningView({
 
   const cliScript = `// TataService Blockchain (Chain ID 810161) - 24/7 PoW CLI Miner
 // Setup: npm install ethers
-import { Contract, JsonRpcProvider, Wallet, solidityPackedKeccak256 } from 'ethers';
+import { Contract, JsonRpcProvider, Wallet, getBytes, keccak256 } from 'ethers';
 
 const RPC_URL = 'https://rpctata.duckdns.org/rpc';
 const MINER_CONTRACT = '${stats?.address || '0xYOUR_DEPLOYED_TATA_POW_MINER_ADDRESS'}';
-const PRIVATE_KEY = process.env.MINER_PRIVATE_KEY; // Set via: export MINER_PRIVATE_KEY=0x...
+const PRIVATE_KEY = process.env.MINER_PRIVATE_KEY; // Gas worker private key
+const REWARD_TO = process.env.REWARD_ADDRESS || ''; // Optional cold wallet address
 
 const ABI = [
   'function getMiningInfo() view returns (bytes32,uint256,uint256,uint256,uint256,uint256,uint256,bool,uint256,uint256)',
-  'function mine(uint256 nonce) returns (uint256)'
+  'function mineFor(address beneficiary, uint256 nonce) returns (uint256)'
 ];
 
 async function main() {
   if (!PRIVATE_KEY) throw new Error('Set MINER_PRIVATE_KEY env var first');
   const provider = new JsonRpcProvider(RPC_URL, 810161, { staticNetwork: true });
   const wallet = new Wallet(PRIVATE_KEY, provider);
+  const beneficiary = REWARD_TO || wallet.address;
   const miner = new Contract(MINER_CONTRACT, ABI, wallet);
-  console.log('Mining for address:', wallet.address);
+  console.log('Mining rewards to:', beneficiary);
 
   while (true) {
     const [challenge, target, reward, epoch, , poolBal, diff, paused] = await miner.getMiningInfo();
@@ -544,16 +767,27 @@ async function main() {
       await new Promise((r) => setTimeout(r, 15000));
       continue;
     }
-    console.log(\`Epoch #\${epoch} | Difficulty: \${diff} | Searching...\`);
-    let nonce = BigInt(Math.floor(Math.random() * 1e9));
+    const buf = new Uint8Array(84);
+    buf.set(getBytes(challenge), 0);
+    buf.set(getBytes(beneficiary), 32);
+    console.log(\`Epoch #\${epoch} | Difficulty: \${diff}x | Searching...\`);
+
+    let nonce = BigInt(Math.floor(Math.random() * 1e10));
     let hashes = 0;
     const t0 = Date.now();
     while (true) {
-      const digest = solidityPackedKeccak256(['bytes32', 'address', 'uint256'], [challenge, wallet.address, nonce]);
+      let tmp = nonce;
+      for (let b = 83; b >= 52; b--) {
+        buf[b] = Number(tmp & 0xffn);
+        tmp >>= 8n;
+        if (tmp === 0n && b <= 75) { buf.fill(0, 52, b); break; }
+      }
+      const digest = keccak256(buf);
       hashes++;
       if (BigInt(digest) <= target) {
-        console.log(\`FOUND! Nonce=\${nonce} after \${hashes} hashes (\${Math.round(hashes / Math.max(1, (Date.now()-t0)/1000))} H/s)\`);
-        const tx = await miner.mine(nonce);
+        const rate = Math.round(hashes / Math.max(1, (Date.now() - t0) / 1000));
+        console.log(\`FOUND! Nonce=\${nonce} | \${hashes} hashes (\${rate} H/s)\`);
+        const tx = await miner.mineFor(beneficiary, nonce);
         console.log('Submitted tx:', tx.hash);
         await tx.wait(1);
         console.log('Confirmed reward claimed!');
@@ -583,7 +817,7 @@ main().catch(console.error);`;
           <div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900">TATA Proof-of-Work Mining</h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Mine native TATA coins via on-chain keccak256 Proof-of-Work with auto-adjusting difficulty &amp; halving
+              Multi-thread keccak256 Proof-of-Work mining with auto-difficulty, halving, and continuous auto-claim
             </p>
           </div>
         </div>
@@ -698,7 +932,7 @@ main().catch(console.error);`;
             <div className="bg-white border border-slate-200 rounded-lg p-6 text-center space-y-3">
               <div className="text-sm font-semibold text-slate-900">No Mining Pool Loaded Yet</div>
               <p className="text-xs text-slate-500 max-w-lg mx-auto">
-                Deploy a brand new TataPoWMiner contract in 1 click using your TATA reserve, or paste an existing mining pool contract address above.
+                Deploy your TataPoWMiner contract in 1 click using your TATA reserve, or paste an existing mining pool contract address above.
               </p>
               <button
                 type="button"
@@ -745,191 +979,295 @@ main().catch(console.error);`;
                 </div>
               </div>
 
-              {/* Miner Workspace Card */}
+              {/* Miner Workspace & Leaderboard */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-5">
-                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                    <div className="flex items-center gap-2">
-                      <Cpu className="w-4 h-4 text-teal-700" />
-                      <h2 className="text-sm font-semibold text-slate-900">Browser Hash Miner (keccak256 PoW)</h2>
-                    </div>
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={autoSubmit}
-                        onChange={(e) => setAutoSubmit(e.target.checked)}
-                        className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
-                      />
-                      <span>Auto-Prompt Wallet on Block Found</span>
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
-                      <div className="text-[11px] text-slate-500">Live Hashrate</div>
-                      <div className="mt-0.5 text-base font-mono font-bold tabular-nums text-slate-900">
-                        {hashRate.toLocaleString()} H/s
+                <div className="lg:col-span-7 space-y-6">
+                  <div className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                      <div className="flex items-center gap-2">
+                        <Cpu className="w-4 h-4 text-teal-700" />
+                        <h2 className="text-sm font-semibold text-slate-900">Multi-Thread Web Worker Miner</h2>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                          <span>CPU Threads:</span>
+                          <select
+                            disabled={isMining}
+                            value={threadCount}
+                            onChange={(e) => setThreadCount(Number(e.target.value))}
+                            className="px-2 py-1 text-xs font-mono bg-slate-50 border border-slate-300 rounded"
+                          >
+                            {[1, 2, 4, 6, 8]
+                              .filter((n) => n <= maxHardwareThreads || n === 1)
+                              .map((n) => (
+                                <option key={n} value={n}>
+                                  {n}
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={continuousMode}
+                            onChange={(e) => setContinuousMode(e.target.checked)}
+                            className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                          />
+                          <span>Continuous</span>
+                        </label>
                       </div>
                     </div>
-                    <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
-                      <div className="text-[11px] text-slate-500">Hashes Computed</div>
-                      <div className="mt-0.5 text-base font-mono font-bold tabular-nums text-slate-900">
-                        {hashesChecked.toLocaleString()}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
+                        <div className="text-[11px] text-slate-500">Live Hashrate</div>
+                        <div className="mt-0.5 text-base font-mono font-bold tabular-nums text-slate-900">
+                          {hashRate >= 1000
+                            ? `${(hashRate / 1000).toFixed(2)} kH/s`
+                            : `${hashRate.toLocaleString()} H/s`}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
+                        <div className="text-[11px] text-slate-500">Hashes Computed</div>
+                        <div className="mt-0.5 text-base font-mono font-bold tabular-nums text-slate-900">
+                          {hashesChecked.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
+                        <div className="text-[11px] text-slate-500">Your Mined Earnings</div>
+                        <div className="mt-0.5 text-base font-mono font-bold tabular-nums text-teal-700">
+                          {Number(formatEther(stats.userMinedWei)).toLocaleString(undefined, { maximumFractionDigits: 4 })} TATA
+                        </div>
                       </div>
                     </div>
-                    <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
-                      <div className="text-[11px] text-slate-500">Your Mined Earnings</div>
-                      <div className="mt-0.5 text-base font-mono font-bold tabular-nums text-teal-700">
-                        {Number(formatEther(stats.userMinedWei)).toLocaleString(undefined, { maximumFractionDigits: 4 })} TATA
+
+                    <div className="p-3 rounded-md bg-slate-50 border border-slate-200 space-y-1.5 text-xs font-mono">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Challenge:</span>
+                        <span className="text-slate-800 truncate">{stats.challengeNumber}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Target Threshold:</span>
+                        <span className="text-slate-800 truncate">0x{stats.miningTarget.toString(16)}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Your Blocks Found:</span>
+                        <span className="text-slate-800">{stats.userMinedBlocks.toString()}</span>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="p-3 rounded-md bg-slate-50 border border-slate-200 space-y-1.5 text-xs font-mono">
-                    <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Challenge:</span>
-                      <span className="text-slate-800 truncate">{stats.challengeNumber}</span>
+                    {/* Auto-Miner Gas Key Panel */}
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                          <Zap className="w-3.5 h-3.5 text-teal-700" />
+                          <span>Zero-Popup Auto-Claim Mode</span>
+                        </div>
+                        {workerAddress ? (
+                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={useAutoGasKey}
+                              onChange={(e) => setUseAutoGasKey(e.target.checked)}
+                              className="rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+                            />
+                            <span>Use Gas Key ({workerBalanceTata ? `${Number(workerBalanceTata).toFixed(4)} TATA` : '...'})</span>
+                          </label>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleGenerateWorkerKey}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>Enable Auto-Miner Key</span>
+                          </button>
+                        )}
+                      </div>
+                      {workerAddress && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                          <span className="font-mono">
+                            Worker Gas Addr: {shortHash(workerAddress, 8, 6)} · Pays rewards directly to{' '}
+                            {walletAccount ? shortHash(walletAccount, 6, 4) : 'your wallet'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={toppingUpGas}
+                            onClick={() => void handleTopUpWorkerGas()}
+                            className="px-2.5 py-1 font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded"
+                          >
+                            {toppingUpGas ? 'Sending...' : '+ Top Up 0.05 TATA Gas'}
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Target Threshold:</span>
-                      <span className="text-slate-800 truncate">0x{stats.miningTarget.toString(16)}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-slate-500">Your Blocks Found:</span>
-                      <span className="text-slate-800">{stats.userMinedBlocks.toString()}</span>
-                    </div>
-                  </div>
 
-                  {/* Primary Action Controls */}
-                  <div className="flex flex-wrap gap-3">
-                    {!walletAccount || isReadOnly ? (
-                      <button
-                        type="button"
-                        onClick={onOpenWalletModal}
-                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
-                      >
-                        <Wallet className="w-4 h-4" />
-                        <span>Connect Wallet to Start Mining</span>
-                      </button>
-                    ) : !isTataNetwork ? (
-                      <button
-                        type="button"
-                        onClick={() => void onSwitchToTataChain()}
-                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-md"
-                      >
-                        <Network className="w-4 h-4" />
-                        <span>Switch Wallet to Chain 810161</span>
-                      </button>
-                    ) : isMining ? (
-                      <button
-                        type="button"
-                        onClick={stopMining}
-                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-md"
-                      >
-                        <Pause className="w-4 h-4" />
-                        <span>Stop Mining</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={claiming || stats.paused || stats.poolBalanceWei === 0n}
-                        onClick={() => void startMining()}
-                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md"
-                      >
-                        <Play className="w-4 h-4" />
-                        <span>Start Mining TATA</span>
-                      </button>
-                    )}
-
-                    {foundSolution && !claiming && (
-                      <button
-                        type="button"
-                        onClick={() => void submitMinedNonce(foundSolution.nonce, stats.address)}
-                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
-                      >
-                        <Flame className="w-4 h-4" />
-                        <span>Claim Block Reward</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {miningMessage && (
-                    <div
-                      className={`p-3 rounded-md border text-xs break-all ${
-                        miningMessage.type === 'success'
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                          : miningMessage.type === 'error'
-                            ? 'bg-red-50 border-red-200 text-red-700'
-                            : 'bg-slate-50 border-slate-200 text-slate-700'
-                      }`}
-                    >
-                      <div>{miningMessage.text}</div>
-                      {miningMessage.txHash && (
+                    {/* Primary Action Controls */}
+                    <div className="flex flex-wrap gap-3">
+                      {!walletAccount ? (
                         <button
                           type="button"
-                          onClick={() => onSelectTx(miningMessage.txHash!)}
-                          className="mt-1.5 font-mono font-semibold text-teal-800 hover:underline"
+                          onClick={onOpenWalletModal}
+                          className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md"
                         >
-                          View Tx: {miningMessage.txHash}
+                          <Wallet className="w-4 h-4" />
+                          <span>Connect Wallet to Start Mining</span>
+                        </button>
+                      ) : !useAutoGasKey && !isTataNetwork ? (
+                        <button
+                          type="button"
+                          onClick={() => void onSwitchToTataChain()}
+                          className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-md"
+                        >
+                          <Network className="w-4 h-4" />
+                          <span>Switch Wallet to Chain 810161</span>
+                        </button>
+                      ) : isMining ? (
+                        <button
+                          type="button"
+                          onClick={stopMining}
+                          className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-md"
+                        >
+                          <Pause className="w-4 h-4" />
+                          <span>Stop Mining</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={claiming || stats.paused || stats.poolBalanceWei === 0n}
+                          onClick={() => void handleStartMining()}
+                          className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md"
+                        >
+                          <Play className="w-4 h-4" />
+                          <span>{claiming ? 'Claiming Block...' : 'Start Mining TATA'}</span>
+                        </button>
+                      )}
+
+                      {foundSolution && !claiming && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void submitMinedNonce(foundSolution.nonce, stats.address, useAutoGasKey && Boolean(workerPk))
+                          }
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
+                        >
+                          <Flame className="w-4 h-4" />
+                          <span>Claim Block Reward</span>
                         </button>
                       )}
                     </div>
-                  )}
+
+                    {miningMessage && (
+                      <div
+                        className={`p-3 rounded-md border text-xs break-all ${
+                          miningMessage.type === 'success'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : miningMessage.type === 'error'
+                              ? 'bg-red-50 border-red-200 text-red-700'
+                              : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <div>{miningMessage.text}</div>
+                        {miningMessage.txHash && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectTx(miningMessage.txHash!)}
+                            className="mt-1.5 font-mono font-semibold text-teal-800 hover:underline"
+                          >
+                            View Tx: {miningMessage.txHash}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {/* Recent Mined Blocks Table */}
-                <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg overflow-hidden">
-                  <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-                    <div>
-                      <h2 className="text-sm font-semibold text-slate-900">Recent Mined Blocks</h2>
-                      <div className="text-[11px] text-slate-500">On-chain PoW Mined events</div>
+                {/* Sidebar: Recent Mined Blocks + Top Miners Leaderboard */}
+                <div className="lg:col-span-5 space-y-6">
+                  <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                    <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+                      <div>
+                        <h2 className="text-sm font-semibold text-slate-900">Recent Mined Blocks</h2>
+                        <div className="text-[11px] text-slate-500">On-chain PoW Mined events</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void loadPoolStats(stats.address)}
+                        className="p-1.5 text-slate-500 hover:text-slate-900 border border-slate-200 rounded-md"
+                        aria-label="Refresh mined blocks"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${loadingPool ? 'animate-spin' : ''}`} />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void loadPoolStats(stats.address)}
-                      className="p-1.5 text-slate-500 hover:text-slate-900 border border-slate-200 rounded-md"
-                      aria-label="Refresh mined blocks"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${loadingPool ? 'animate-spin' : ''}`} />
-                    </button>
+
+                    {recentMined.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500">
+                        No PoW blocks mined on this pool yet. Click Start Mining TATA to mine Epoch #1!
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100 max-h-[260px] overflow-y-auto">
+                        {recentMined.slice(0, 12).map((m) => (
+                          <div key={m.txHash} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono font-semibold text-slate-900">Epoch #{m.epoch}</span>
+                                <span className="text-slate-300">·</span>
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectAddress(m.miner)}
+                                  className="font-mono text-teal-700 hover:underline"
+                                >
+                                  {shortHash(m.miner, 6, 4)}
+                                </button>
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-500 truncate">
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectTx(m.txHash)}
+                                  className="hover:text-teal-700"
+                                >
+                                  {shortHash(m.txHash, 8, 6)}
+                                </button>{' '}
+                                · Block #{m.blockNumber}
+                              </div>
+                            </div>
+                            <div className="text-right font-mono font-semibold text-emerald-700 shrink-0 tabular-nums">
+                              +{Number(formatEther(m.rewardWei)).toLocaleString(undefined, { maximumFractionDigits: 4 })} TATA
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
-                  {recentMined.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-slate-500">
-                      No PoW blocks mined on this pool yet. Click Start Mining TATA to mine Epoch #1!
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
-                      {recentMined.map((m) => (
-                        <div key={m.txHash} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono font-semibold text-slate-900">Epoch #{m.epoch}</span>
-                              <span className="text-slate-300">·</span>
+                  {leaderboard.length > 0 && (
+                    <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                      <div className="px-5 py-3.5 border-b border-slate-200 flex items-center gap-2">
+                        <Award className="w-4 h-4 text-teal-700" />
+                        <h2 className="text-sm font-semibold text-slate-900">Top Miners Leaderboard</h2>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {leaderboard.slice(0, 8).map((row, idx) => (
+                          <div key={row.miner} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="font-mono text-slate-400 w-5">#{idx + 1}</span>
                               <button
                                 type="button"
-                                onClick={() => onSelectAddress(m.miner)}
-                                className="font-mono text-teal-700 hover:underline"
+                                onClick={() => onSelectAddress(row.miner)}
+                                className="font-mono text-teal-700 hover:underline truncate"
                               >
-                                {shortHash(m.miner, 6, 4)}
+                                {shortHash(row.miner, 8, 6)}
                               </button>
                             </div>
-                            <div className="text-[11px] font-mono text-slate-500 truncate">
-                              <button
-                                type="button"
-                                onClick={() => onSelectTx(m.txHash)}
-                                className="hover:text-teal-700"
-                              >
-                                {shortHash(m.txHash, 8, 6)}
-                              </button>{' '}
-                              · Block #{m.blockNumber}
+                            <div className="text-right font-mono shrink-0 tabular-nums">
+                              <span className="text-slate-600 mr-2">{row.blocks} blk</span>
+                              <span className="font-semibold text-slate-900">
+                                {Number(formatEther(row.totalWei)).toLocaleString(undefined, { maximumFractionDigits: 2 })} TATA
+                              </span>
                             </div>
                           </div>
-                          <div className="text-right font-mono font-semibold text-emerald-700 shrink-0 tabular-nums">
-                            +{Number(formatEther(m.rewardWei)).toLocaleString(undefined, { maximumFractionDigits: 4 })} TATA
-                          </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -942,7 +1280,6 @@ main().catch(console.error);`;
       {/* TAB 2: DEPLOY & FUND MINING CONTRACT */}
       {activeTab === 'deploy' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Deploy New TataPoWMiner */}
           <form
             onSubmit={handleDeployMiner}
             className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-4"
@@ -1129,7 +1466,7 @@ main().catch(console.error);`;
             <div>
               <h2 className="text-base font-semibold text-slate-900">24/7 Node.js / Termux CLI Miner</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Run this script on any PC, Linux VPS, or Android Termux to mine TATA automatically and auto-claim rewards on-chain.
+                Run this script on any PC, Linux VPS, or Android Termux to mine TATA continuously and send rewards directly to your main wallet.
               </p>
             </div>
             <button
