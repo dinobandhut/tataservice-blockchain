@@ -68,16 +68,18 @@ export function saveWalletConnectProjectId(projectId: string): void {
   }
 }
 
+export const DEFAULT_MINER_ADDRESS = '0xb4b1191fbbd4184d86053a171848ca401e892c60';
+
 export function getSavedMinerAddress(): string {
   const envAddr = (import.meta.env.VITE_TATA_MINER_ADDRESS as string | undefined)?.trim() || '';
-  if (typeof window === 'undefined') return envAddr;
+  if (typeof window === 'undefined') return envAddr || DEFAULT_MINER_ADDRESS;
   const params = new URLSearchParams(window.location.search);
   const queryAddr = params.get('miner')?.trim() || '';
   if (/^0x[0-9a-fA-F]{40}$/.test(queryAddr)) {
     window.localStorage.setItem(STORAGE_MINER_ADDRESS_KEY, queryAddr);
     return queryAddr;
   }
-  return window.localStorage.getItem(STORAGE_MINER_ADDRESS_KEY)?.trim() || envAddr;
+  return window.localStorage.getItem(STORAGE_MINER_ADDRESS_KEY)?.trim() || envAddr || DEFAULT_MINER_ADDRESS;
 }
 
 export function saveMinerAddress(address: string): void {

@@ -270,6 +270,38 @@ contract TataPoWMiner {
         emit DifficultyAdjusted(epochCount, oldTarget, newTarget, elapsed);
     }
 
+    function supportsPoolEditing() external pure returns (bool) {
+        return true;
+    }
+
+    event RewardSettingsUpdated(uint256 newInitialReward, uint256 newHalvingInterval);
+    event DifficultySettingsUpdated(uint256 newTargetBlockTime, uint256 newMiningTarget);
+    event ReferencePriceUpdated(uint256 previousRefUsd8, uint256 newRefUsd8);
+
+    function updateRewardSettings(uint256 _newInitialRewardWei, uint256 _newHalvingInterval) external onlyOwner {
+        require(_newInitialRewardWei > 0, "TataPoWMiner: zero reward");
+        require(_newHalvingInterval >= 100, "TataPoWMiner: halvingInterval < 100");
+        initialReward = _newInitialRewardWei;
+        halvingInterval = _newHalvingInterval;
+        emit RewardSettingsUpdated(_newInitialRewardWei, _newHalvingInterval);
+    }
+
+    function updateDifficultySettings(uint256 _newTargetBlockTimeSeconds, uint256 _newMiningTarget) external onlyOwner {
+        require(_newTargetBlockTimeSeconds >= 5 && _newTargetBlockTimeSeconds <= 600, "TataPoWMiner: invalid targetBlockTime");
+        require(_newMiningTarget >= MIN_TARGET && _newMiningTarget <= MAX_TARGET, "TataPoWMiner: target out of bounds");
+        targetBlockTime = _newTargetBlockTimeSeconds;
+        miningTarget = _newMiningTarget;
+        lastDifficultyAdjustmentTime = block.timestamp;
+        emit DifficultySettingsUpdated(_newTargetBlockTimeSeconds, _newMiningTarget);
+    }
+
+    function updateReferencePriceUsd(uint256 _newReferencePriceUsd8) external onlyOwner {
+        require(_newReferencePriceUsd8 > 0, "TataPoWMiner: zero reference price");
+        uint256 prev = referencePriceUsd8;
+        referencePriceUsd8 = _newReferencePriceUsd8;
+        emit ReferencePriceUpdated(prev, _newReferencePriceUsd8);
+    }
+
     function updateCoinPriceUsd(uint256 _newPriceUsd8) external onlyOwnerOrOracle {
         require(_newPriceUsd8 > 0, "TataPoWMiner: zero price");
         uint256 prev = currentPriceUsd8;

@@ -11,6 +11,7 @@ import {
   parseEther,
 } from 'ethers';
 import {
+  ArrowDownToLine,
   Award,
   Check,
   Copy,
@@ -19,6 +20,7 @@ import {
   KeyRound,
   Network,
   Pause,
+  Pencil,
   Pickaxe,
   Play,
   PlusCircle,
@@ -58,6 +60,7 @@ interface MiningPoolStats {
   halvingEra: bigint;
   nextHalvingEpoch: bigint;
   priceOracle: string;
+  supportsEditing: boolean;
 }
 
 function usdToUsd8(rawUsd: string): bigint {
@@ -188,11 +191,24 @@ export function MiningView({
     address?: string;
   } | null>(null);
 
-  // Add funding & admin state
+  // Add funding & admin edit state
   const [fundAmount, setFundAmount] = useState('100000');
   const [funding, setFunding] = useState(false);
   const [newCoinPriceUsd, setNewCoinPriceUsd] = useState('0.01');
   const [updatingPrice, setUpdatingPrice] = useState(false);
+  const [editInitialReward, setEditInitialReward] = useState('50');
+  const [editHalvingInterval, setEditHalvingInterval] = useState('10000');
+  const [savingReward, setSavingReward] = useState(false);
+  const [editTargetBlockTime, setEditTargetBlockTime] = useState('20');
+  const [editDifficultyPreset, setEditDifficultyPreset] = useState<'easy' | 'medium' | 'hard'>('easy');
+  const [savingDifficulty, setSavingDifficulty] = useState(false);
+  const [editRefPriceUsd, setEditRefPriceUsd] = useState('0.01');
+  const [savingRefPrice, setSavingRefPrice] = useState(false);
+  const [editOracleAddr, setEditOracleAddr] = useState('');
+  const [savingOracle, setSavingOracle] = useState(false);
+  const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [withdrawTo, setWithdrawTo] = useState('');
+  const [withdrawing, setWithdrawing] = useState(false);
   const [adminActionMsg, setAdminActionMsg] = useState<string | null>(null);
 
   const effectiveRpcUrl = (() => {
@@ -296,9 +312,10 @@ export function MiningView({
         }
 
         const minerContract = new Contract(checksum, TATA_POW_MINER_ABI, provider);
-        const [info, economics, ownerAddr, userStats, latestBlock] = await Promise.all([
+        const [info, economics, supportsEdit, ownerAddr, userStats, latestBlock] = await Promise.all([
           minerContract.getMiningInfo(),
           minerContract.getEconomicsInfo().catch(() => null),
+          minerContract.supportsPoolEditing().catch(() => false),
           minerContract.owner().catch(() => '0x0000000000000000000000000000000000000000'),
           walletAccount
             ? Promise.all([
@@ -335,10 +352,16 @@ export function MiningView({
           halvingEra: economics ? BigInt(economics[5]) : epochs / (halvingInt || 1n),
           nextHalvingEpoch: economics ? BigInt(economics[6]) : (epochs / (halvingInt || 1n) + 1n) * halvingInt,
           priceOracle: economics ? String(economics[7]) : String(ownerAddr),
+          supportsEditing: Boolean(supportsEdit),
         };
         if (economics) {
           setNewCoinPriceUsd((Number(BigInt(economics[4])) / 1e8).toString());
+          setEditRefPriceUsd((Number(BigInt(economics[3])) / 1e8).toString());
+          setEditInitialReward(formatEther(BigInt(economics[0])));
+          setEditOracleAddr(String(economics[7]));
         }
+        setEditHalvingInterval(halvingInt.toString());
+        setEditTargetBlockTime(BigInt(info[8]).toString());
 
         statsRef.current = nextStats;
         setStats(nextStats);
@@ -813,6 +836,133 @@ export function MiningView({
       setAdminActionMsg(err instanceof Error ? err.message : 'Coin price update failed');
     } finally {
       setUpdatingPrice(false);
+    }
+  };
+
+  const handleSaveRewardSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stats || !activeProvider || !walletAccount || isReadOnly) {
+      onOpenWalletModal();
+      return;
+    }
+    setSavingReward(true);
+    setAdminActionMsg(null);
+    try {
+      const rewardWei = parseEther(editInitialReward.trim());
+      const halvingNum = BigInt(editHalvingInterval.trim());
+      const browserProv = new BrowserProvider(activeProvider);
+      const signer = await browserProv.getSigner();
+      const contract = new Contract(stats.address, TATA_POW_MINER_ABI, signer);
+      const tx = await contract.updateRewardSettings(rewardWei, halvingNum);
+      setAdminActionMsg(`Saving reward & halving settings (${shortHash(tx.hash)})...`);
+      await tx.wait(1);
+      setAdminActionMsg(`Updated block reward to ${editInitialReward} TATA and halving to ${editHalvingInterval} blocks!`);
+      await loadPoolStats(stats.address);
+    } catch (err) {
+      setAdminActionMsg(err instanceof Error ? err.message : 'Failed to update reward settings');
+    } finally {
+      setSavingReward(false);
+    }
+  };
+
+  const handleSaveDifficultySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stats || !activeProvider || !walletAccount || isReadOnly) {
+      onOpenWalletModal();
+      return;
+    }
+    setSavingDifficulty(true);
+    setAdminActionMsg(null);
+    try {
+      const targetTimeNum = BigInt(editTargetBlockTime.trim());
+      const nextTarget = BigInt(DIFFICULTY_PRESETS[editDifficultyPreset].target);
+      const browserProv = new BrowserProvider(activeProvider);
+      const signer = await browserProv.getSigner();
+      const contract = new Contract(stats.address, TATA_POW_MINER_ABI, signer);
+      const tx = await contract.updateDifficultySettings(targetTimeNum, nextTarget);
+      setAdminActionMsg(`Updating difficulty & block time (${shortHash(tx.hash)})...`);
+      await tx.wait(1);
+      setAdminActionMsg(`Updated difficulty to ${editDifficultyPreset.toUpperCase()} and target block time to ${editTargetBlockTime}s!`);
+      await loadPoolStats(stats.address);
+    } catch (err) {
+      setAdminActionMsg(err instanceof Error ? err.message : 'Failed to update difficulty settings');
+    } finally {
+      setSavingDifficulty(false);
+    }
+  };
+
+  const handleSaveRefPrice = async () => {
+    if (!stats || !activeProvider || !walletAccount || isReadOnly) {
+      onOpenWalletModal();
+      return;
+    }
+    setSavingRefPrice(true);
+    setAdminActionMsg(null);
+    try {
+      const nextRefUsd8 = usdToUsd8(editRefPriceUsd.trim());
+      const browserProv = new BrowserProvider(activeProvider);
+      const signer = await browserProv.getSigner();
+      const contract = new Contract(stats.address, TATA_POW_MINER_ABI, signer);
+      const tx = await contract.updateReferencePriceUsd(nextRefUsd8);
+      setAdminActionMsg(`Updating base reference price to $${editRefPriceUsd} (${shortHash(tx.hash)})...`);
+      await tx.wait(1);
+      setAdminActionMsg(`Base reference price updated to $${editRefPriceUsd}!`);
+      await loadPoolStats(stats.address);
+    } catch (err) {
+      setAdminActionMsg(err instanceof Error ? err.message : 'Failed to update base reference price');
+    } finally {
+      setSavingRefPrice(false);
+    }
+  };
+
+  const handleSetPriceOracle = async () => {
+    if (!stats || !activeProvider || !walletAccount || isReadOnly) {
+      onOpenWalletModal();
+      return;
+    }
+    setSavingOracle(true);
+    setAdminActionMsg(null);
+    try {
+      const oracleChecksum = getAddress(editOracleAddr.trim());
+      const browserProv = new BrowserProvider(activeProvider);
+      const signer = await browserProv.getSigner();
+      const contract = new Contract(stats.address, TATA_POW_MINER_ABI, signer);
+      const tx = await contract.setPriceOracle(oracleChecksum);
+      setAdminActionMsg(`Updating price oracle to ${shortHash(oracleChecksum)} (${shortHash(tx.hash)})...`);
+      await tx.wait(1);
+      setAdminActionMsg(`Price oracle updated to ${oracleChecksum}!`);
+      await loadPoolStats(stats.address);
+    } catch (err) {
+      setAdminActionMsg(err instanceof Error ? err.message : 'Failed to update price oracle');
+    } finally {
+      setSavingOracle(false);
+    }
+  };
+
+  const handleWithdrawReserve = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stats || !activeProvider || !walletAccount || isReadOnly) {
+      onOpenWalletModal();
+      return;
+    }
+    setWithdrawing(true);
+    setAdminActionMsg(null);
+    try {
+      const amountWei = parseEther(withdrawAmount.trim());
+      const recipient = getAddress((withdrawTo.trim() || walletAccount).trim());
+      const browserProv = new BrowserProvider(activeProvider);
+      const signer = await browserProv.getSigner();
+      const contract = new Contract(stats.address, TATA_POW_MINER_ABI, signer);
+      const tx = await contract.withdrawExcessReserve(amountWei, recipient);
+      setAdminActionMsg(`Withdrawing ${withdrawAmount} TATA to ${shortHash(recipient)} (${shortHash(tx.hash)})...`);
+      await tx.wait(1);
+      setAdminActionMsg(`Withdrew ${withdrawAmount} TATA to ${shortHash(recipient)}!`);
+      setWithdrawAmount('');
+      await Promise.all([loadPoolStats(stats.address), onRefreshWallet()]);
+    } catch (err) {
+      setAdminActionMsg(err instanceof Error ? err.message : 'Withdraw reserve failed');
+    } finally {
+      setWithdrawing(false);
     }
   };
 
@@ -1620,10 +1770,27 @@ main().catch(console.error);`;
 
                 {(isOwner ||
                   (walletAccount && stats.priceOracle.toLowerCase() === walletAccount.toLowerCase())) && (
-                  <div className="pt-4 border-t border-slate-100 space-y-3">
+                  <div className="pt-4 border-t border-slate-100 space-y-4">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                      <Pencil className="w-3.5 h-3.5 text-teal-700" />
+                      <span>Edit TataPoWMiner Settings</span>
+                    </div>
+
+                    {!isTataNetwork && (
+                      <button
+                        type="button"
+                        onClick={() => void onSwitchToTataChain()}
+                        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-white bg-amber-600 hover:bg-amber-700 rounded-md"
+                      >
+                        <Network className="w-3.5 h-3.5" />
+                        <span>Switch Wallet to Chain 810161 to Save Edits</span>
+                      </button>
+                    )}
+
+                    {/* 1. Edit Coin Price (USD) */}
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Update TATA Coin Price (USD) — Price ↑ = Reward ↓
+                        Edit Coin Price (USD) — Price ↑ = Reward ↓
                       </label>
                       <div className="flex gap-2">
                         <input
@@ -1640,7 +1807,7 @@ main().catch(console.error);`;
                           onClick={() => void handleUpdateCoinPrice(newCoinPriceUsd)}
                           className="px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md whitespace-nowrap"
                         >
-                          {updatingPrice ? 'Updating...' : 'Set Price'}
+                          {updatingPrice ? 'Saving...' : 'Save Price'}
                         </button>
                       </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1658,13 +1825,205 @@ main().catch(console.error);`;
                     </div>
 
                     {isOwner && (
-                      <button
-                        type="button"
-                        onClick={() => void handleTogglePause()}
-                        className="w-full px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md"
-                      >
-                        {stats.paused ? 'Resume Mining Pool' : 'Pause Mining Pool'}
-                      </button>
+                      <>
+                        {!stats.supportsEditing && (
+                          <div className="p-2.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
+                            This deployed contract ({shortHash(stats.address, 6, 4)}) supports live{' '}
+                            <span className="font-semibold">Price Edit, Fund, Pause/Resume &amp; Withdraw Reserve</span>.
+                            Deploy a fresh TataPoWMiner to unlock in-place editing of Reward, Halving &amp; Difficulty.
+                          </div>
+                        )}
+
+                        {/* 2. Edit Block Reward & Halving Interval */}
+                        <form onSubmit={handleSaveRewardSettings} className="space-y-2 pt-2 border-t border-slate-100">
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                Edit Block Reward (TATA)
+                              </label>
+                              <input
+                                type="number"
+                                step="any"
+                                min="0.0001"
+                                disabled={!stats.supportsEditing}
+                                value={editInitialReward}
+                                onChange={(e) => setEditInitialReward(e.target.value)}
+                                className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md disabled:bg-slate-100 disabled:text-slate-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                Edit Halving (Blocks)
+                              </label>
+                              <input
+                                type="number"
+                                min="100"
+                                disabled={!stats.supportsEditing}
+                                value={editHalvingInterval}
+                                onChange={(e) => setEditHalvingInterval(e.target.value)}
+                                className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md disabled:bg-slate-100 disabled:text-slate-500"
+                              />
+                            </div>
+                          </div>
+                          <button
+                            type="submit"
+                            disabled={!stats.supportsEditing || savingReward}
+                            className="w-full px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 border border-slate-300 rounded-md"
+                          >
+                            {savingReward ? 'Saving Reward Settings...' : 'Save Reward & Halving'}
+                          </button>
+                        </form>
+
+                        {/* 3. Edit Difficulty & Block Time */}
+                        <form onSubmit={handleSaveDifficultySettings} className="space-y-2 pt-2 border-t border-slate-100">
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                Edit Difficulty
+                              </label>
+                              <select
+                                disabled={!stats.supportsEditing}
+                                value={editDifficultyPreset}
+                                onChange={(e) => setEditDifficultyPreset(e.target.value as 'easy' | 'medium' | 'hard')}
+                                className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-100 disabled:text-slate-500"
+                              >
+                                <option value="easy">Easy (Phone ~1-3s)</option>
+                                <option value="medium">Medium (~5-15s)</option>
+                                <option value="hard">Hard (Server/Rig)</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                                Block Time (Sec)
+                              </label>
+                              <input
+                                type="number"
+                                min="5"
+                                max="600"
+                                disabled={!stats.supportsEditing}
+                                value={editTargetBlockTime}
+                                onChange={(e) => setEditTargetBlockTime(e.target.value)}
+                                className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md disabled:bg-slate-100 disabled:text-slate-500"
+                              />
+                            </div>
+                          </div>
+                          <button
+                            type="submit"
+                            disabled={!stats.supportsEditing || savingDifficulty}
+                            className="w-full px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 border border-slate-300 rounded-md"
+                          >
+                            {savingDifficulty ? 'Saving Difficulty...' : 'Save Difficulty & Block Time'}
+                          </button>
+                        </form>
+
+                        {/* 4. Edit Base Price & Price Oracle */}
+                        <div className="space-y-2 pt-2 border-t border-slate-100">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                              Edit Base Reference Price (USD)
+                            </label>
+                            <div className="flex gap-2">
+                              <input
+                                type="number"
+                                step="any"
+                                min="0.000001"
+                                disabled={!stats.supportsEditing}
+                                value={editRefPriceUsd}
+                                onChange={(e) => setEditRefPriceUsd(e.target.value)}
+                                className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md disabled:bg-slate-100 disabled:text-slate-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={!stats.supportsEditing || savingRefPrice}
+                                onClick={() => void handleSaveRefPrice()}
+                                className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 border border-slate-300 rounded-md whitespace-nowrap"
+                              >
+                                {savingRefPrice ? 'Saving...' : 'Save Base'}
+                              </button>
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                              Edit Price Oracle Address
+                            </label>
+                            <div className="flex gap-2">
+                              <input
+                                type="text"
+                                value={editOracleAddr}
+                                onChange={(e) => setEditOracleAddr(e.target.value)}
+                                placeholder="0x..."
+                                className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingOracle}
+                                onClick={() => void handleSetPriceOracle()}
+                                className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 border border-slate-300 rounded-md whitespace-nowrap"
+                              >
+                                {savingOracle ? 'Saving...' : 'Set Oracle'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* 5. Withdraw Reserve (TATA) */}
+                        <form onSubmit={handleWithdrawReserve} className="space-y-2 pt-2 border-t border-slate-100">
+                          <div className="flex items-center justify-between">
+                            <label className="block text-[11px] font-medium text-slate-700">
+                              Withdraw Pool Reserve (TATA)
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setWithdrawAmount(formatEther(stats.poolBalanceWei))}
+                              className="text-[11px] font-mono text-teal-700 hover:underline"
+                            >
+                              Max ({Number(formatEther(stats.poolBalanceWei)).toLocaleString(undefined, { maximumFractionDigits: 2 })})
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="number"
+                              step="any"
+                              min="0.0001"
+                              required
+                              placeholder="Amount TATA"
+                              value={withdrawAmount}
+                              onChange={(e) => setWithdrawAmount(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                            />
+                            <input
+                              type="text"
+                              placeholder={`To (${walletAccount ? shortHash(walletAccount, 6, 4) : '0x...'})`}
+                              value={withdrawTo}
+                              onChange={(e) => setWithdrawTo(e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                            />
+                          </div>
+                          <button
+                            type="submit"
+                            disabled={withdrawing || stats.poolBalanceWei === 0n}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 disabled:opacity-50 border border-red-200 rounded-md"
+                          >
+                            <ArrowDownToLine className="w-3.5 h-3.5" />
+                            <span>{withdrawing ? 'Withdrawing TATA...' : 'Withdraw Reserve to Wallet'}</span>
+                          </button>
+                        </form>
+
+                        {/* 6. Pause / Resume */}
+                        <div className="pt-2 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => void handleTogglePause()}
+                            className={`w-full px-4 py-2 text-xs font-medium rounded-md border ${
+                              stats.paused
+                                ? 'text-white bg-emerald-700 hover:bg-emerald-800 border-emerald-700'
+                                : 'text-slate-700 bg-slate-100 hover:bg-slate-200 border-slate-300'
+                            }`}
+                          >
+                            {stats.paused ? 'Resume Mining Pool (Currently Paused)' : 'Pause Mining Pool'}
+                          </button>
+                        </div>
+                      </>
                     )}
                   </div>
                 )}
