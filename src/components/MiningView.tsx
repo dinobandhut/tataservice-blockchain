@@ -51,6 +51,27 @@ interface MiningPoolStats {
   owner: string;
   userMinedBlocks: bigint;
   userMinedWei: bigint;
+  initialRewardWei: bigint;
+  eraRewardWei: bigint;
+  referencePriceUsd8: bigint;
+  currentPriceUsd8: bigint;
+  halvingEra: bigint;
+  nextHalvingEpoch: bigint;
+  priceOracle: string;
+}
+
+function usdToUsd8(rawUsd: string): bigint {
+  const num = Number(rawUsd);
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new Error('Coin price in USD must be greater than 0');
+  }
+  return BigInt(Math.max(1, Math.round(num * 1e8)));
+}
+
+function formatUsd8(usd8: bigint): string {
+  const val = Number(usd8) / 1e8;
+  if (val >= 1) return `$${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+  return `$${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
 }
 
 interface MinedLogEntry {
@@ -153,12 +174,13 @@ export function MiningView({
   const statsRef = useRef<MiningPoolStats | null>(null);
   const startWorkersRef = useRef<((pool: MiningPoolStats) => void) | null>(null);
 
-  // Deploy & Fund form state
-  const [deployReward, setDeployReward] = useState('10');
-  const [deployHalving, setDeployHalving] = useState('100000');
+  // Deploy & Fund form state (Bitcoin-style 10 Lakh TATA geometric halving preset)
+  const [deployReward, setDeployReward] = useState('50');
+  const [deployHalving, setDeployHalving] = useState('10000');
   const [deployTargetTime, setDeployTargetTime] = useState('20');
   const [deployPreset, setDeployPreset] = useState<'easy' | 'medium' | 'hard'>('easy');
-  const [deployInitialFund, setDeployInitialFund] = useState('1000');
+  const [deployInitialFund, setDeployInitialFund] = useState('1000000');
+  const [deployBasePriceUsd, setDeployBasePriceUsd] = useState('0.01');
   const [deploying, setDeploying] = useState(false);
   const [deployStatus, setDeployStatus] = useState<{
     type: 'info' | 'success' | 'error';
@@ -167,8 +189,10 @@ export function MiningView({
   } | null>(null);
 
   // Add funding & admin state
-  const [fundAmount, setFundAmount] = useState('500');
+  const [fundAmount, setFundAmount] = useState('100000');
   const [funding, setFunding] = useState(false);
+  const [newCoinPriceUsd, setNewCoinPriceUsd] = useState('0.01');
+  const [updatingPrice, setUpdatingPrice] = useState(false);
   const [adminActionMsg, setAdminActionMsg] = useState<string | null>(null);
 
   const effectiveRpcUrl = (() => {
@@ -272,8 +296,9 @@ export function MiningView({
         }
 
         const minerContract = new Contract(checksum, TATA_POW_MINER_ABI, provider);
-        const [info, ownerAddr, userStats, latestBlock] = await Promise.all([
+        const [info, economics, ownerAddr, userStats, latestBlock] = await Promise.all([
           minerContract.getMiningInfo(),
+          minerContract.getEconomicsInfo().catch(() => null),
           minerContract.owner().catch(() => '0x0000000000000000000000000000000000000000'),
           walletAccount
             ? Promise.all([
@@ -284,22 +309,36 @@ export function MiningView({
           provider.getBlockNumber(),
         ]);
 
+        const halvingInt = BigInt(info[9]);
+        const epochs = BigInt(info[3]);
+        const currentReward = BigInt(info[2]);
+
         const nextStats: MiningPoolStats = {
           address: checksum,
           challengeNumber: String(info[0]),
           miningTarget: BigInt(info[1]),
-          currentRewardWei: BigInt(info[2]),
-          epochCount: BigInt(info[3]),
+          currentRewardWei: currentReward,
+          epochCount: epochs,
           totalMinedWei: BigInt(info[4]),
           poolBalanceWei: BigInt(info[5]),
           difficulty: BigInt(info[6]),
           paused: Boolean(info[7]),
           targetBlockTime: BigInt(info[8]),
-          halvingInterval: BigInt(info[9]),
+          halvingInterval: halvingInt,
           owner: String(ownerAddr),
           userMinedBlocks: userStats[0],
           userMinedWei: userStats[1],
+          initialRewardWei: economics ? BigInt(economics[0]) : currentReward,
+          eraRewardWei: economics ? BigInt(economics[1]) : currentReward,
+          referencePriceUsd8: economics ? BigInt(economics[3]) : 1_000_000n,
+          currentPriceUsd8: economics ? BigInt(economics[4]) : 1_000_000n,
+          halvingEra: economics ? BigInt(economics[5]) : epochs / (halvingInt || 1n),
+          nextHalvingEpoch: economics ? BigInt(economics[6]) : (epochs / (halvingInt || 1n) + 1n) * halvingInt,
+          priceOracle: economics ? String(economics[7]) : String(ownerAddr),
         };
+        if (economics) {
+          setNewCoinPriceUsd((Number(BigInt(economics[4])) / 1e8).toString());
+        }
 
         statsRef.current = nextStats;
         setStats(nextStats);
@@ -652,15 +691,23 @@ export function MiningView({
       const targetTimeNum = BigInt(deployTargetTime.trim());
       const initialTargetBig = BigInt(DIFFICULTY_PRESETS[deployPreset].target);
       const fundWei = deployInitialFund.trim() ? parseEther(deployInitialFund.trim()) : 0n;
+      const basePriceUsd8 = usdToUsd8(deployBasePriceUsd.trim());
 
       const browserProv = new BrowserProvider(activeProvider);
       const signer = await browserProv.getSigner();
 
       setDeployStatus({ type: 'info', text: 'Confirm contract deployment transaction in your wallet...' });
       const factory = new ContractFactory(TATA_POW_MINER_ABI, TATA_POW_MINER_BYTECODE, signer);
-      const deployed = await factory.deploy(rewardWei, halvingNum, targetTimeNum, initialTargetBig, {
-        value: fundWei,
-      });
+      const deployed = await factory.deploy(
+        rewardWei,
+        halvingNum,
+        targetTimeNum,
+        initialTargetBig,
+        basePriceUsd8,
+        {
+          value: fundWei,
+        }
+      );
 
       setDeployStatus({
         type: 'info',
@@ -730,6 +777,30 @@ export function MiningView({
       await loadPoolStats(stats.address);
     } catch (err) {
       setAdminActionMsg(err instanceof Error ? err.message : 'Admin update failed');
+    }
+  };
+
+  const handleUpdateCoinPrice = async (priceUsdInput: string) => {
+    if (!stats || !activeProvider || !walletAccount || isReadOnly) {
+      onOpenWalletModal();
+      return;
+    }
+    setUpdatingPrice(true);
+    setAdminActionMsg(null);
+    try {
+      const nextUsd8 = usdToUsd8(priceUsdInput.trim());
+      const browserProv = new BrowserProvider(activeProvider);
+      const signer = await browserProv.getSigner();
+      const contract = new Contract(stats.address, TATA_POW_MINER_ABI, signer);
+      const tx = await contract.updateCoinPriceUsd(nextUsd8);
+      setAdminActionMsg(`Updating TATA price to $${priceUsdInput} on-chain (${shortHash(tx.hash)})...`);
+      await tx.wait(1);
+      setAdminActionMsg(`Coin price updated to $${priceUsdInput}! Block reward automatically adjusted.`);
+      await loadPoolStats(stats.address);
+    } catch (err) {
+      setAdminActionMsg(err instanceof Error ? err.message : 'Coin price update failed');
+    } finally {
+      setUpdatingPrice(false);
     }
   };
 
@@ -958,14 +1029,20 @@ main().catch(console.error);`;
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-teal-700">
                     {Number(formatEther(stats.currentRewardWei)).toLocaleString(undefined, { maximumFractionDigits: 4 })} TATA
                   </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 font-mono">
+                    Price {formatUsd8(stats.currentPriceUsd8)} · Era #{stats.halvingEra.toString()}
+                  </div>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-lg p-4">
-                  <div className="text-xs text-slate-500">Blocks Mined (Total Paid)</div>
+                  <div className="text-xs text-slate-500">Blocks Mined (Next Halving)</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
                     #{stats.epochCount.toString()}{' '}
                     <span className="text-xs font-normal text-slate-500">
-                      ({Number(formatEther(stats.totalMinedWei)).toLocaleString(undefined, { maximumFractionDigits: 2 })} TATA)
+                      / #{stats.nextHalvingEpoch.toString()}
                     </span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 font-mono">
+                    Paid: {Number(formatEther(stats.totalMinedWei)).toLocaleString(undefined, { maximumFractionDigits: 2 })} TATA
                   </div>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -976,6 +1053,37 @@ main().catch(console.error);`;
                       · {stats.paused ? 'Paused' : 'Active'}
                     </span>
                   </div>
+                </div>
+              </div>
+
+              {/* Bitcoin-Style Halving + Price-Scaled Reward Strip */}
+              <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-slate-900">
+                    Bitcoin-Style Halving &amp; Price-Inverse Reward Active
+                  </div>
+                  <div className="text-slate-500">
+                    Base Price {formatUsd8(stats.referencePriceUsd8)} → Era Reward{' '}
+                    <span className="font-mono font-medium text-slate-800">
+                      {Number(formatEther(stats.eraRewardWei)).toLocaleString(undefined, { maximumFractionDigits: 4 })} TATA
+                    </span>{' '}
+                    · At Current Price {formatUsd8(stats.currentPriceUsd8)} → Live Reward{' '}
+                    <span className="font-mono font-semibold text-teal-700">
+                      {Number(formatEther(stats.currentRewardWei)).toLocaleString(undefined, { maximumFractionDigits: 4 })} TATA
+                    </span>{' '}
+                    (halves every {stats.halvingInterval.toString()} blocks)
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-600">
+                  {[1n, 2n, 5n, 10n].map((mult) => {
+                    const simPrice = stats.referencePriceUsd8 * mult;
+                    const simReward = stats.eraRewardWei / mult;
+                    return (
+                      <span key={mult.toString()} className="px-2 py-1 rounded bg-slate-50 border border-slate-200">
+                        {formatUsd8(simPrice)} → {Number(formatEther(simReward)).toLocaleString(undefined, { maximumFractionDigits: 2 })} TATA
+                      </span>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1293,7 +1401,9 @@ main().catch(console.error);`;
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Reward per Block (TATA)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Initial Block Reward (TATA)
+                </label>
                 <input
                   type="number"
                   step="any"
@@ -1305,7 +1415,9 @@ main().catch(console.error);`;
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Initial Pool Funding (TATA)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Mining Reserve Deducted from Wallet (TATA)
+                </label>
                 <input
                   type="number"
                   step="any"
@@ -1317,13 +1429,29 @@ main().catch(console.error);`;
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Halving Interval (Blocks, min 100)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Bitcoin Halving Interval (Blocks, min 100)
+                </label>
                 <input
                   type="number"
                   min="100"
                   required
                   value={deployHalving}
                   onChange={(e) => setDeployHalving(e.target.value)}
+                  className="w-full px-3 py-2 text-xs sm:text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Base Coin Price (USD — Reward scales down if price rises)
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.000001"
+                  required
+                  value={deployBasePriceUsd}
+                  onChange={(e) => setDeployBasePriceUsd(e.target.value)}
                   className="w-full px-3 py-2 text-xs sm:text-sm font-mono border border-slate-300 rounded-md"
                 />
               </div>
@@ -1339,19 +1467,44 @@ main().catch(console.error);`;
                   className="w-full px-3 py-2 text-xs sm:text-sm font-mono border border-slate-300 rounded-md"
                 />
               </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Starting Difficulty Preset</label>
+                <select
+                  value={deployPreset}
+                  onChange={(e) => setDeployPreset(e.target.value as 'easy' | 'medium' | 'hard')}
+                  className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-300 rounded-md"
+                >
+                  <option value="easy">{DIFFICULTY_PRESETS.easy.label}</option>
+                  <option value="medium">{DIFFICULTY_PRESETS.medium.label}</option>
+                  <option value="hard">{DIFFICULTY_PRESETS.hard.label}</option>
+                </select>
+              </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Starting Difficulty Preset</label>
-              <select
-                value={deployPreset}
-                onChange={(e) => setDeployPreset(e.target.value as 'easy' | 'medium' | 'hard')}
-                className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-300 rounded-md"
-              >
-                <option value="easy">{DIFFICULTY_PRESETS.easy.label}</option>
-                <option value="medium">{DIFFICULTY_PRESETS.medium.label}</option>
-                <option value="hard">{DIFFICULTY_PRESETS.hard.label}</option>
-              </select>
+            {/* Live Bitcoin-style Halving & Price-Scaling Preview */}
+            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-xs">
+              <div className="font-semibold text-slate-900">
+                Bitcoin-Style Emission &amp; Price Reward Schedule
+              </div>
+              <div className="text-slate-600 leading-relaxed">
+                Pool Reserve:{' '}
+                <span className="font-mono font-semibold text-slate-900">
+                  {Number(deployInitialFund || 0).toLocaleString()} TATA
+                </span>{' '}
+                (10 Lakh TATA preset) · Halving:{' '}
+                <span className="font-mono text-slate-800">
+                  {Number(deployReward || 0)} → {Number(deployReward || 0) / 2} → {Number(deployReward || 0) / 4} →{' '}
+                  {Number(deployReward || 0) / 8} TATA
+                </span>{' '}
+                every <span className="font-mono">{Number(deployHalving || 0).toLocaleString()}</span> blocks.
+              </div>
+              <div className="text-slate-600">
+                If coin price rises above{' '}
+                <span className="font-mono font-semibold text-slate-900">${deployBasePriceUsd || '0.01'}</span>: 2× price →{' '}
+                <span className="font-mono">{Number(deployReward || 0) / 2} TATA</span> · 5× price →{' '}
+                <span className="font-mono">{Number(deployReward || 0) / 5} TATA</span> · 10× price →{' '}
+                <span className="font-mono">{Number(deployReward || 0) / 10} TATA</span>.
+              </div>
             </div>
 
             {!walletAccount || isReadOnly ? (
@@ -1432,15 +1585,54 @@ main().catch(console.error);`;
                   </button>
                 </form>
 
-                {isOwner && (
-                  <div className="pt-3 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => void handleTogglePause()}
-                      className="w-full px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md"
-                    >
-                      {stats.paused ? 'Resume Mining Pool' : 'Pause Mining Pool'}
-                    </button>
+                {(isOwner ||
+                  (walletAccount && stats.priceOracle.toLowerCase() === walletAccount.toLowerCase())) && (
+                  <div className="pt-4 border-t border-slate-100 space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Update TATA Coin Price (USD) — Price ↑ = Reward ↓
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="number"
+                          step="any"
+                          min="0.000001"
+                          value={newCoinPriceUsd}
+                          onChange={(e) => setNewCoinPriceUsd(e.target.value)}
+                          className="flex-1 px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
+                        />
+                        <button
+                          type="button"
+                          disabled={updatingPrice}
+                          onClick={() => void handleUpdateCoinPrice(newCoinPriceUsd)}
+                          className="px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md whitespace-nowrap"
+                        >
+                          {updatingPrice ? 'Updating...' : 'Set Price'}
+                        </button>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {['0.01', '0.02', '0.05', '0.10', '1.00'].map((p) => (
+                          <button
+                            key={p}
+                            type="button"
+                            onClick={() => setNewCoinPriceUsd(p)}
+                            className="px-2 py-1 text-[11px] font-mono bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-200"
+                          >
+                            ${p}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => void handleTogglePause()}
+                        className="w-full px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md"
+                      >
+                        {stats.paused ? 'Resume Mining Pool' : 'Pause Mining Pool'}
+                      </button>
+                    )}
                   </div>
                 )}
 
