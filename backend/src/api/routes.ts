@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env';
 import { query } from '../db/pool';
-import { gethRpcCall } from '../rpc/gethClient';
+import { gethRpcCall, lighthouseGet, BeaconValidatorEntry } from '../rpc/gethClient';
 import { verifyAndStoreContract } from '../verifier/contractVerifier';
 
 const AddressParam = z.string().regex(/^0x[0-9a-fA-F]{40}$/, 'Invalid EVM address');
@@ -44,6 +44,21 @@ export function createExplorerRouter(): Router {
 
     const cp = cpRes.rows[0];
     const valStats = valStatsRes.rows[0];
+    let activeValidators = Number(valStats?.active_count ?? 0);
+    let totalStakedGwei = valStats?.total_staked_gwei ?? '0';
+
+    if (activeValidators === 0) {
+      const liveVals = await lighthouseGet<{ data: BeaconValidatorEntry[] }>(
+        '/eth/v1/beacon/states/head/validators'
+      ).catch(() => null);
+      if (liveVals?.data?.length) {
+        const active = liveVals.data.filter((v) => v.status.startsWith('active'));
+        activeValidators = active.length;
+        totalStakedGwei = active
+          .reduce((sum, v) => sum + BigInt(v.validator.effective_balance || '0'), 0n)
+          .toString();
+      }
+    }
 
     res.json({
       chainName: 'TataService Blockchain',
@@ -56,8 +71,8 @@ export function createExplorerRouter(): Router {
       finalizedEpoch: Number(cp?.finalized_epoch ?? 0),
       totalTransactions: Number(cp?.total_txs ?? 0),
       gasPriceWei: gasHex ? BigInt(gasHex).toString(10) : cp?.avg_gas_price_wei ?? '1000000000',
-      activeValidators: Number(valStats?.active_count ?? 0),
-      totalStakedGwei: valStats?.total_staked_gwei ?? '0',
+      activeValidators,
+      totalStakedGwei,
       updatedAt: cp?.updated_at ?? null,
     });
   });
@@ -238,7 +253,30 @@ export function createExplorerRouter(): Router {
        ORDER BY validator_index ASC
        LIMIT 500`
     );
-    res.json({ validators: result.rows });
+
+    if (result.rows.length > 0) {
+      res.json({ validators: result.rows });
+      return;
+    }
+
+    const liveVals = await lighthouseGet<{ data: BeaconValidatorEntry[] }>(
+      '/eth/v1/beacon/states/head/validators'
+    ).catch(() => null);
+
+    const fallbackRows = (liveVals?.data ?? []).slice(0, 500).map((v) => ({
+      validator_index: String(v.index),
+      pubkey: v.validator.pubkey.toLowerCase(),
+      withdrawal_credentials: v.validator.withdrawal_credentials.toLowerCase(),
+      effective_balance_gwei: String(v.validator.effective_balance),
+      balance_gwei: String(v.balance),
+      status: v.status,
+      slashed: Boolean(v.validator.slashed),
+      activation_epoch: String(v.validator.activation_epoch),
+      exit_epoch: String(v.validator.exit_epoch),
+      updated_at: new Date().toISOString(),
+    }));
+
+    res.json({ validators: fallbackRows });
   });
 
   router.get('/gas', async (_req: Request, res: Response) => {

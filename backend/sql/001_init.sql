@@ -102,10 +102,13 @@ CREATE TABLE IF NOT EXISTS validators (
   balance_gwei BIGINT NOT NULL,
   status VARCHAR(32) NOT NULL,
   slashed BOOLEAN NOT NULL DEFAULT FALSE,
-  activation_epoch BIGINT NOT NULL,
-  exit_epoch BIGINT NOT NULL,
+  activation_epoch NUMERIC(20, 0) NOT NULL,
+  exit_epoch NUMERIC(20, 0) NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE validators ALTER COLUMN activation_epoch TYPE NUMERIC(20, 0);
+ALTER TABLE validators ALTER COLUMN exit_epoch TYPE NUMERIC(20, 0);
 
 CREATE INDEX IF NOT EXISTS idx_validators_status ON validators (status);
 

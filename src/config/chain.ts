@@ -91,3 +91,20 @@ export function saveMinerAddress(address: string): void {
     window.localStorage.removeItem(STORAGE_MINER_ADDRESS_KEY);
   }
 }
+
+const STORAGE_VALIDATOR_MANAGER_KEY = 'tataservice_validator_manager_address';
+
+export function getSavedValidatorManagerAddress(): string {
+  if (typeof window === 'undefined') return '';
+  return window.localStorage.getItem(STORAGE_VALIDATOR_MANAGER_KEY)?.trim() || '';
+}
+
+export function saveValidatorManagerAddress(address: string): void {
+  if (typeof window === 'undefined') return;
+  const trimmed = address.trim();
+  if (trimmed) {
+    window.localStorage.setItem(STORAGE_VALIDATOR_MANAGER_KEY, trimmed);
+  } else {
+    window.localStorage.removeItem(STORAGE_VALIDATOR_MANAGER_KEY);
+  }
+}

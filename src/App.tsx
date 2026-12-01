@@ -494,7 +494,10 @@ export default function App() {
             walletAccount={wallet.account}
             activeProvider={wallet.activeProvider}
             isReadOnly={wallet.isReadOnly}
+            isTataNetwork={wallet.isTataNetwork}
             onOpenWalletModal={() => wallet.openModal()}
+            onSwitchToTataChain={wallet.addOrSwitchTataChain}
+            onRefreshWallet={() => wallet.refreshWalletInfo()}
           />
         )}
 

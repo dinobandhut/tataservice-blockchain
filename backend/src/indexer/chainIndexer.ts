@@ -344,6 +344,10 @@ export class ChainIndexer {
       );
 
       if (validatorsResp?.data) {
+        const toDecimalStr = (val: string | number): string => {
+          const s = String(val ?? '0').trim();
+          return /^\d+$/.test(s) ? s : '0';
+        };
         for (const v of validatorsResp.data) {
           await client.query(
             `INSERT INTO validators (
@@ -355,18 +359,19 @@ export class ChainIndexer {
               balance_gwei = EXCLUDED.balance_gwei,
               status = EXCLUDED.status,
               slashed = EXCLUDED.slashed,
+              activation_epoch = EXCLUDED.activation_epoch,
               exit_epoch = EXCLUDED.exit_epoch,
               updated_at = NOW()`,
             [
               Number(v.index),
               v.validator.pubkey.toLowerCase(),
               v.validator.withdrawal_credentials.toLowerCase(),
-              Number(v.validator.effective_balance),
-              Number(v.balance),
+              toDecimalStr(v.validator.effective_balance),
+              toDecimalStr(v.balance),
               v.status,
-              v.validator.slashed,
-              Number(v.validator.activation_epoch),
-              Number(v.validator.exit_epoch),
+              Boolean(v.validator.slashed),
+              toDecimalStr(v.validator.activation_epoch),
+              toDecimalStr(v.validator.exit_epoch),
             ]
           );
         }
