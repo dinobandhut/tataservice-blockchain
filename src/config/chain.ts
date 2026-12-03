@@ -108,3 +108,28 @@ export function saveValidatorManagerAddress(address: string): void {
     window.localStorage.removeItem(STORAGE_VALIDATOR_MANAGER_KEY);
   }
 }
+
+const STORAGE_DELEGATION_CONTRACT_KEY = 'tataservice_delegation_contract_address';
+
+export function getSavedDelegationAddress(): string {
+  const envAddr = (import.meta.env.VITE_TATA_DELEGATION_ADDRESS as string | undefined)?.trim() || '';
+  if (typeof window === 'undefined') return envAddr;
+  const params = new URLSearchParams(window.location.search);
+  const queryAddr = params.get('delegation')?.trim() || '';
+  if (/^0x[0-9a-fA-F]{40}$/.test(queryAddr)) {
+    window.localStorage.setItem(STORAGE_DELEGATION_CONTRACT_KEY, queryAddr);
+    return queryAddr;
+  }
+  return window.localStorage.getItem(STORAGE_DELEGATION_CONTRACT_KEY)?.trim() || envAddr;
+}
+
+export function saveDelegationAddress(address: string): void {
+  if (typeof window === 'undefined') return;
+  const trimmed = address.trim();
+  if (trimmed) {
+    window.localStorage.setItem(STORAGE_DELEGATION_CONTRACT_KEY, trimmed);
+  } else {
+    window.localStorage.removeItem(STORAGE_DELEGATION_CONTRACT_KEY);
+  }
+}
+

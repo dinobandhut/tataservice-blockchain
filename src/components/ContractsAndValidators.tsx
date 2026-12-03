@@ -29,25 +29,24 @@ import {
 import { formatGweiBalanceAsTata, shortHash } from './Formatters';
 import {
   TATA_CHAIN_CONFIG,
+  getSavedDelegationAddress,
   getSavedValidatorManagerAddress,
+  saveDelegationAddress,
   saveValidatorManagerAddress,
 } from '../config/chain';
 import {
   TATA_VALIDATOR_MANAGER_ABI,
   TATA_VALIDATOR_MANAGER_BYTECODE,
 } from '../contracts/tataValidatorManagerArtifact';
+import {
+  TATA_VALIDATOR_DELEGATION_ABI,
+  TATA_VALIDATOR_DELEGATION_BYTECODE,
+} from '../contracts/tataValidatorDelegationArtifact';
+import {
+  SelectedValidatorTarget,
+  ValidatorDelegationModal,
+} from './ValidatorDelegationModal';
 import { EthereumProvider } from '../hooks/useMetaMask';
-
-const STAKING_POOL_ABI = [
-  'function totalManagedAssets() view returns (uint256)',
-  'function liquidReserve() view returns (uint256)',
-  'function activeValidatorPrincipal() view returns (uint256)',
-  'function totalShares() view returns (uint256)',
-  'function sharesOf(address) view returns (uint256)',
-  'function previewRedeem(uint256 shares) view returns (uint256)',
-  'function delegate() payable returns (uint256)',
-  'function requestUnstake(uint256 shares) returns (uint256)',
-];
 
 export function ContractsView({
   client,
@@ -455,16 +454,21 @@ export function ValidatorsView({
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Staking pool state
-  const [poolAddr, setPoolAddr] = useState('');
-  const [poolStats, setPoolStats] = useState<{
-    managedTata: string;
-    liquidTata: string;
-    activeTata: string;
-    userShares: string;
+  // Per-validator Delegation Vault state
+  const [delegationAddr, setDelegationAddr] = useState<string>(() => getSavedDelegationAddress());
+  const [selectedDelegateValidator, setSelectedDelegateValidator] =
+    useState<SelectedValidatorTarget | null>(null);
+  const [vaultOverview, setVaultOverview] = useState<{
+    totalStakedTata: string;
+    rewardReserveTata: string;
+    pendingUnstakeTata: string;
+    aprPct: string;
+    minStakeTata: string;
   } | null>(null);
-  const [delegateTata, setDelegateTata] = useState('10');
-  const [poolMsg, setPoolMsg] = useState<string | null>(null);
+  const [vaultDeployReserve, setVaultDeployReserve] = useState('1000');
+  const [vaultFundReserve, setVaultFundReserve] = useState('500');
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [vaultMsg, setVaultMsg] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(null);
 
   const isChainOwner =
     Boolean(walletAccount) && walletAccount!.toLowerCase() === TATA_CHAIN_CONFIG.ownerAddress.toLowerCase();
@@ -730,47 +734,113 @@ export function ValidatorsView({
     }
   };
 
-  const loadPoolStats = async () => {
-    setPoolMsg(null);
+  const loadDelegationVaultOverview = useCallback(
+    async (addrOverride?: string) => {
+      const target = (addrOverride ?? delegationAddr).trim();
+      if (!target) {
+        setVaultOverview(null);
+        return;
+      }
+      if (!isAddress(target)) {
+        setVaultMsg({ type: 'error', text: 'Enter a valid 42-character TataValidatorDelegation contract address.' });
+        return;
+      }
+      const checksum = getAddress(target);
+      try {
+        const provider = new JsonRpcProvider(effectiveRpcUrl, TATA_CHAIN_CONFIG.chainIdDecimal, {
+          staticNetwork: true,
+        });
+        const code = await provider.getCode(checksum);
+        if (code === '0x') {
+          throw new Error('No TataValidatorDelegation contract deployed at this address.');
+        }
+        const vault = new Contract(checksum, TATA_VALIDATOR_DELEGATION_ABI, provider);
+        const [totalStaked, reserve, pendingUnstake, aprBps, minStake] = await Promise.all([
+          vault.totalStakedAllValidatorsWei() as Promise<bigint>,
+          vault.rewardReserveWei() as Promise<bigint>,
+          vault.totalPendingUnstakeAllWei() as Promise<bigint>,
+          vault.aprBps() as Promise<bigint>,
+          vault.minStakeWei() as Promise<bigint>,
+        ]);
+        setVaultOverview({
+          totalStakedTata: Number(formatEther(totalStaked)).toLocaleString(undefined, { maximumFractionDigits: 4 }),
+          rewardReserveTata: Number(formatEther(reserve)).toLocaleString(undefined, { maximumFractionDigits: 4 }),
+          pendingUnstakeTata: Number(formatEther(pendingUnstake)).toLocaleString(undefined, { maximumFractionDigits: 4 }),
+          aprPct: (Number(aprBps) / 100).toFixed(2),
+          minStakeTata: Number(formatEther(minStake)).toLocaleString(undefined, { maximumFractionDigits: 4 }),
+        });
+        saveDelegationAddress(checksum);
+        setDelegationAddr(checksum);
+      } catch (err) {
+        setVaultOverview(null);
+        setVaultMsg({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Unable to query TataValidatorDelegation.',
+        });
+      }
+    },
+    [delegationAddr, effectiveRpcUrl]
+  );
+
+  useEffect(() => {
+    if (delegationAddr && isAddress(delegationAddr)) {
+      void loadDelegationVaultOverview(delegationAddr);
+    }
+  }, []);
+
+  const handleDeployDelegationVault = async () => {
+    setVaultMsg(null);
+    setVaultBusy(true);
     try {
-      const provider = new JsonRpcProvider(effectiveRpcUrl, 810161, { staticNetwork: true });
-      const pool = new Contract(poolAddr.trim(), STAKING_POOL_ABI, provider);
-      const [managed, liquid, active, userShares] = await Promise.all([
-        pool.totalManagedAssets() as Promise<bigint>,
-        pool.liquidReserve() as Promise<bigint>,
-        pool.activeValidatorPrincipal() as Promise<bigint>,
-        walletAccount ? (pool.sharesOf(walletAccount) as Promise<bigint>) : Promise.resolve(0n),
-      ]);
-      setPoolStats({
-        managedTata: formatEther(managed),
-        liquidTata: formatEther(liquid),
-        activeTata: formatEther(active),
-        userShares: formatEther(userShares),
+      const signer = await requireOwnerSigner();
+      const reserveWei = vaultDeployReserve.trim() ? parseEther(vaultDeployReserve.trim()) : 0n;
+      setVaultMsg({ type: 'info', text: 'Confirm TataValidatorDelegation deployment in your wallet...' });
+      const factory = new ContractFactory(
+        TATA_VALIDATOR_DELEGATION_ABI,
+        TATA_VALIDATOR_DELEGATION_BYTECODE,
+        signer
+      );
+      const deployed = await factory.deploy(TATA_CHAIN_CONFIG.ownerAddress, { value: reserveWei });
+      setVaultMsg({
+        type: 'info',
+        text: `Deploying Delegation Vault (${shortHash(deployed.deploymentTransaction()?.hash ?? '')})...`,
       });
+      await deployed.waitForDeployment();
+      const addr = await deployed.getAddress();
+      saveDelegationAddress(addr);
+      setDelegationAddr(addr);
+      setVaultMsg({ type: 'success', text: `Delegation Vault deployed at ${addr}!` });
+      await Promise.all([loadDelegationVaultOverview(addr), onRefreshWallet()]);
     } catch (err) {
-      setPoolMsg(err instanceof Error ? err.message : 'Unable to query TataStakingPool');
+      setVaultMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to deploy Delegation Vault.',
+      });
+    } finally {
+      setVaultBusy(false);
     }
   };
 
-  const handleDelegate = async (e: React.FormEvent) => {
+  const handleFundDelegationReserve = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeProvider || !walletAccount || isReadOnly) {
-      setPoolMsg('Connect a signing wallet first to delegate TATA.');
-      onOpenWalletModal();
-      return;
-    }
-    setPoolMsg(null);
+    if (!delegationAddr || !isAddress(delegationAddr)) return;
+    setVaultMsg(null);
+    setVaultBusy(true);
     try {
-      const provider = new BrowserProvider(activeProvider);
-      const signer = await provider.getSigner();
-      const pool = new Contract(poolAddr.trim(), STAKING_POOL_ABI, signer);
-      const tx = await pool.delegate({ value: parseEther(delegateTata) });
-      setPoolMsg(`Delegation tx submitted: ${tx.hash}`);
+      const signer = await requireOwnerSigner();
+      const vault = new Contract(delegationAddr, TATA_VALIDATOR_DELEGATION_ABI, signer);
+      const tx = await vault.fundRewardReserve({ value: parseEther(vaultFundReserve.trim() || '0') });
+      setVaultMsg({ type: 'info', text: `Funding reward reserve (${shortHash(tx.hash)})...` });
       await tx.wait(1);
-      setPoolMsg(`Delegation confirmed: ${tx.hash}`);
-      void loadPoolStats();
+      setVaultMsg({ type: 'success', text: `Added ${vaultFundReserve} TATA to reward reserve!` });
+      await Promise.all([loadDelegationVaultOverview(delegationAddr), onRefreshWallet()]);
     } catch (err) {
-      setPoolMsg(err instanceof Error ? err.message : 'Delegation failed');
+      setVaultMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to fund reward reserve.',
+      });
+    } finally {
+      setVaultBusy(false);
     }
   };
 
@@ -778,53 +848,74 @@ export function ValidatorsView({
     <div className="space-y-8">
       {/* Beacon Validators Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
           <div>
             <h1 className="text-lg font-semibold text-slate-900">Proof-of-Stake Validators</h1>
             <p className="text-xs text-slate-500 mt-0.5">
               Synced directly from Lighthouse Consensus Beacon API
             </p>
           </div>
-          <span className="text-xs text-slate-500 font-mono tabular-nums">{validators.length} validators</span>
+          <span className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+            {validators.length} validators
+          </span>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
               <tr>
-                <th className="py-3 px-4 font-medium">Index</th>
-                <th className="py-3 px-4 font-medium">BLS Pubkey</th>
-                <th className="py-3 px-4 font-medium text-right">Effective Balance</th>
-                <th className="py-3 px-4 font-medium text-right">Actual Balance</th>
-                <th className="py-3 px-4 font-medium text-right">Slashed</th>
-                <th className="py-3 px-4 font-medium text-right">Status</th>
+                <th className="py-3 px-3 sm:px-4 font-medium">Index</th>
+                <th className="py-3 px-3 sm:px-4 font-medium">BLS Pubkey</th>
+                <th className="py-3 px-3 sm:px-4 font-medium text-right">Effective Balance</th>
+                <th className="py-3 px-3 sm:px-4 font-medium text-right">Actual Balance</th>
+                <th className="py-3 px-3 sm:px-4 font-medium text-right">Slashed</th>
+                <th className="py-3 px-3 sm:px-4 font-medium text-right">Status</th>
+                <th className="py-3 px-3 sm:px-4 font-medium text-right sticky right-0 bg-slate-50">
+                  Action
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {validators.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-sm text-slate-500">
+                  <td colSpan={7} className="py-8 text-center text-sm text-slate-500">
                     No Beacon Chain validators indexed yet. Connect Lighthouse Beacon API on your node.
                   </td>
                 </tr>
               )}
               {validators.map((v) => (
-                <tr key={v.validator_index} className="hover:bg-slate-50">
-                  <td className="py-3 px-4 font-mono tabular-nums font-medium">#{v.validator_index}</td>
-                  <td className="py-3 px-4 font-mono text-xs text-slate-700">{shortHash(v.pubkey, 12, 8)}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs">
+                <tr key={v.validator_index} className="group hover:bg-slate-50">
+                  <td className="py-3 px-3 sm:px-4 font-mono tabular-nums font-medium">#{v.validator_index}</td>
+                  <td className="py-3 px-3 sm:px-4 font-mono text-xs text-slate-700">{shortHash(v.pubkey, 10, 6)}</td>
+                  <td className="py-3 px-3 sm:px-4 text-right font-mono tabular-nums text-xs">
                     {formatGweiBalanceAsTata(v.effective_balance_gwei)}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs">
+                  <td className="py-3 px-3 sm:px-4 text-right font-mono tabular-nums text-xs">
                     {formatGweiBalanceAsTata(v.balance_gwei)}
                   </td>
-                  <td className="py-3 px-4 text-right text-xs font-medium">
+                  <td className="py-3 px-3 sm:px-4 text-right text-xs font-medium">
                     {v.slashed ? <span className="text-red-700">Yes</span> : <span className="text-slate-600">No</span>}
                   </td>
-                  <td className="py-3 px-4 text-right text-xs font-medium">
+                  <td className="py-3 px-3 sm:px-4 text-right text-xs font-medium whitespace-nowrap">
                     <span className={v.status.startsWith('active') ? 'text-emerald-700' : 'text-amber-700'}>
                       {v.status}
                     </span>
+                  </td>
+                  <td className="py-2.5 px-3 sm:px-4 text-right sticky right-0 bg-white group-hover:bg-slate-50 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.12)]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedDelegateValidator({
+                          validatorIndex: v.validator_index,
+                          pubkey: v.pubkey,
+                          status: v.status,
+                          actualBalanceGwei: String(v.balance_gwei),
+                        })
+                      }
+                      className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      Delegate
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -1285,7 +1376,7 @@ export function ValidatorsView({
         </div>
       )}
 
-      {/* On-Chain TataStakingPool Delegation Panel */}
+      {/* Per-Validator Delegation Vault Portal */}
       <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
         <div className="flex items-center gap-2.5">
           <img
@@ -1294,76 +1385,156 @@ export function ValidatorsView({
             className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0"
           />
           <div>
-            <h2 className="text-base font-semibold text-slate-900">TataStakingPool Delegation Portal</h2>
+            <h2 className="text-base font-semibold text-slate-900">Validator Delegation Vault</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Enter your deployed TataStakingPool contract address to inspect real pool reserves and delegate native TATA via MetaMask.
+              Click <span className="font-semibold text-slate-700">Delegate</span> next to any validator above to
+              Stake, Add Coins, Renew, Unstake, or Claim TATA.
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap gap-3 items-end">
-          <div className="flex-1 min-w-[260px]">
-            <label className="block text-xs font-medium text-slate-700 mb-1">TataStakingPool Contract Address</label>
+          <div className="flex-1 min-w-[240px]">
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              TataValidatorDelegation Contract Address
+            </label>
             <input
               type="text"
-              value={poolAddr}
-              onChange={(e) => setPoolAddr(e.target.value)}
+              value={delegationAddr}
+              onChange={(e) => setDelegationAddr(e.target.value)}
               className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
-              placeholder="0x..."
+              placeholder="0x... (Deploy below as owner or load existing delegation vault)"
             />
           </div>
           <button
             type="button"
-            onClick={() => void loadPoolStats()}
-            className="px-4 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md"
+            disabled={!delegationAddr.trim()}
+            onClick={() => {
+              setVaultMsg(null);
+              void loadDelegationVaultOverview();
+            }}
+            className="px-4 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 border border-slate-300 rounded-md"
           >
-            Load Pool State
+            Load Vault
           </button>
         </div>
 
-        {poolStats && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-2 border-t border-slate-100 text-xs">
+        {isChainOwner && (
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-end gap-3">
+            <div className="w-48">
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Initial Reward Reserve (TATA)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={vaultDeployReserve}
+                onChange={(e) => setVaultDeployReserve(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={vaultBusy}
+              onClick={() => void handleDeployDelegationVault()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-md"
+            >
+              <Rocket className="w-3.5 h-3.5" />
+              <span>{vaultBusy ? 'Deploying...' : 'Deploy New Delegation Vault'}</span>
+            </button>
+          </div>
+        )}
+
+        {vaultOverview && (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-3 border-t border-slate-100 text-xs">
             <div>
-              <div className="text-slate-500">Total Managed Assets</div>
-              <div className="mt-1 font-mono font-semibold text-sm">{poolStats.managedTata} TATA</div>
+              <div className="text-slate-500">Total Delegated Stake</div>
+              <div className="mt-1 font-mono font-semibold text-sm tabular-nums">
+                {vaultOverview.totalStakedTata} TATA
+              </div>
             </div>
             <div>
-              <div className="text-slate-500">Liquid Reserve</div>
-              <div className="mt-1 font-mono font-semibold text-sm">{poolStats.liquidTata} TATA</div>
+              <div className="text-slate-500">Reward Reserve</div>
+              <div className="mt-1 font-mono font-semibold text-sm text-emerald-700 tabular-nums">
+                {vaultOverview.rewardReserveTata} TATA
+              </div>
             </div>
             <div>
-              <div className="text-slate-500">Active Validator Stake</div>
-              <div className="mt-1 font-mono font-semibold text-sm">{poolStats.activeTata} TATA</div>
+              <div className="text-slate-500">Pending Unstakes</div>
+              <div className="mt-1 font-mono font-semibold text-sm tabular-nums">
+                {vaultOverview.pendingUnstakeTata} TATA
+              </div>
             </div>
             <div>
-              <div className="text-slate-500">Your Pool Shares</div>
-              <div className="mt-1 font-mono font-semibold text-sm">{poolStats.userShares}</div>
+              <div className="text-slate-500">Reward Rate / Min</div>
+              <div className="mt-1 font-mono font-semibold text-sm tabular-nums">
+                {vaultOverview.aprPct}% · {vaultOverview.minStakeTata} TATA
+              </div>
             </div>
           </div>
         )}
 
-        <form onSubmit={handleDelegate} className="flex flex-wrap gap-3 items-end pt-2 border-t border-slate-100">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Delegate Amount (TATA, min 1)</label>
-            <input
-              type="number"
-              min="1"
-              step="any"
-              required
-              value={delegateTata}
-              onChange={(e) => setDelegateTata(e.target.value)}
-              className="w-48 px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
-            />
-          </div>
-          <button
-            type="submit"
-            className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md"
+        {isChainOwner && vaultOverview && (
+          <form onSubmit={handleFundDelegationReserve} className="pt-3 border-t border-slate-100 flex flex-wrap gap-3 items-end">
+            <div className="w-48">
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Fund Reward Reserve (TATA)
+              </label>
+              <input
+                type="number"
+                min="1"
+                step="any"
+                required
+                value={vaultFundReserve}
+                onChange={(e) => setVaultFundReserve(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={vaultBusy}
+              className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md"
+            >
+              Add Reward Reserve
+            </button>
+          </form>
+        )}
+
+        {vaultMsg && (
+          <div
+            className={`p-3 rounded-md border text-xs break-all ${
+              vaultMsg.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : vaultMsg.type === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-700'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+            }`}
           >
-            Delegate TATA
-          </button>
-        </form>
-        {poolMsg && <p className="text-xs font-mono text-slate-700 break-all">{poolMsg}</p>}
+            {vaultMsg.text}
+          </div>
+        )}
       </div>
+
+      {/* Per-Validator Delegation Modal */}
+      {selectedDelegateValidator && (
+        <ValidatorDelegationModal
+          target={selectedDelegateValidator}
+          delegationAddr={delegationAddr}
+          onChangeDelegationAddr={setDelegationAddr}
+          rpcUrl={effectiveRpcUrl}
+          walletAccount={walletAccount}
+          activeProvider={activeProvider}
+          isReadOnly={isReadOnly}
+          isTataNetwork={isTataNetwork}
+          onOpenWalletModal={onOpenWalletModal}
+          onSwitchToTataChain={onSwitchToTataChain}
+          onRefreshWallet={async () => {
+            await Promise.all([onRefreshWallet(), loadDelegationVaultOverview()]);
+          }}
+          onClose={() => setSelectedDelegateValidator(null)}
+        />
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { JsonRpcProvider, formatEther } from 'ethers';
+import { Interface, JsonRpcProvider, formatEther, formatUnits, getAddress } from 'ethers';
 
 export interface ExplorerStats {
   chainName: string;
@@ -101,6 +101,49 @@ export interface ValidatorRecord {
   slashed: boolean;
   activation_epoch: number;
   exit_epoch: number;
+}
+
+export interface DiscoveredToken {
+  address: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  totalSupplyRaw: string;
+  totalSupplyFormatted: string;
+  holderBalanceRaw?: string;
+  holderBalanceFormatted?: string;
+}
+
+export interface TokenSearchResult {
+  kind: 'contract' | 'wallet';
+  searchedAddress: string;
+  tokens: DiscoveredToken[];
+}
+
+const ERC20_IFACE = new Interface([
+  'function name() view returns (string)',
+  'function symbol() view returns (string)',
+  'function decimals() view returns (uint8)',
+  'function totalSupply() view returns (uint256)',
+  'function balanceOf(address owner) view returns (uint256)',
+]);
+
+const ERC20_BYTES32_IFACE = new Interface([
+  'function name() view returns (bytes32)',
+  'function symbol() view returns (bytes32)',
+]);
+
+const ERC20_TRANSFER_TOPIC0 = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+function decodeBytes32Ascii(rawHex: string): string {
+  const clean = rawHex.replace(/^0x/, '');
+  let out = '';
+  for (let i = 0; i < clean.length; i += 2) {
+    const code = Number.parseInt(clean.slice(i, i + 2), 16);
+    if (code === 0) break;
+    if (code >= 32 && code <= 126) out += String.fromCharCode(code);
+  }
+  return out.trim();
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -457,5 +500,216 @@ export class TataExplorerClient {
   async getValidators(): Promise<ValidatorRecord[]> {
     const res = await fetchJson<{ validators: ValidatorRecord[] }>(`${this.apiUrl}/validators`);
     return res.validators;
+  }
+
+  private async probeErc20WithProvider(
+    provider: JsonRpcProvider,
+    contractAddr: string,
+    holderAddress?: string
+  ): Promise<DiscoveredToken | null> {
+    const checksum = getAddress(contractAddr);
+    const code = await provider.getCode(checksum).catch(() => '0x');
+    if (!code || code === '0x') return null;
+
+    const safeCall = async (data: string): Promise<string | null> => {
+      try {
+        const res = await provider.call({ to: checksum, data });
+        return res && res !== '0x' ? res : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const [nameHex, symbolHex, decimalsHex, supplyHex, balHex] = await Promise.all([
+      safeCall(ERC20_IFACE.encodeFunctionData('name')),
+      safeCall(ERC20_IFACE.encodeFunctionData('symbol')),
+      safeCall(ERC20_IFACE.encodeFunctionData('decimals')),
+      safeCall(ERC20_IFACE.encodeFunctionData('totalSupply')),
+      holderAddress
+        ? safeCall(ERC20_IFACE.encodeFunctionData('balanceOf', [holderAddress]))
+        : Promise.resolve(null),
+    ]);
+
+    if (!supplyHex) return null;
+
+    let totalSupplyBigInt: bigint;
+    try {
+      totalSupplyBigInt = BigInt(ERC20_IFACE.decodeFunctionResult('totalSupply', supplyHex)[0].toString());
+    } catch {
+      return null;
+    }
+
+    let name = '';
+    if (nameHex) {
+      try {
+        name = String(ERC20_IFACE.decodeFunctionResult('name', nameHex)[0]).trim();
+      } catch {
+        try {
+          name = decodeBytes32Ascii(String(ERC20_BYTES32_IFACE.decodeFunctionResult('name', nameHex)[0]));
+        } catch {
+          name = '';
+        }
+      }
+    }
+
+    let symbol = '';
+    if (symbolHex) {
+      try {
+        symbol = String(ERC20_IFACE.decodeFunctionResult('symbol', symbolHex)[0]).trim();
+      } catch {
+        try {
+          symbol = decodeBytes32Ascii(String(ERC20_BYTES32_IFACE.decodeFunctionResult('symbol', symbolHex)[0]));
+        } catch {
+          symbol = '';
+        }
+      }
+    }
+
+    if (!name && !symbol) return null;
+
+    let decimals = 18;
+    if (decimalsHex) {
+      try {
+        decimals = Number(ERC20_IFACE.decodeFunctionResult('decimals', decimalsHex)[0]);
+        if (!Number.isFinite(decimals) || decimals < 0 || decimals > 36) decimals = 18;
+      } catch {
+        decimals = 18;
+      }
+    }
+
+    let holderBalanceRaw: string | undefined;
+    let holderBalanceFormatted: string | undefined;
+    if (holderAddress && balHex) {
+      try {
+        const bal = BigInt(ERC20_IFACE.decodeFunctionResult('balanceOf', balHex)[0].toString());
+        holderBalanceRaw = bal.toString(10);
+        holderBalanceFormatted = formatUnits(bal, decimals);
+      } catch {
+        // ignore invalid balanceOf decode
+      }
+    }
+
+    return {
+      address: checksum,
+      name: name || symbol || 'Unnamed Token',
+      symbol: symbol || 'TOKEN',
+      decimals,
+      totalSupplyRaw: totalSupplyBigInt.toString(10),
+      totalSupplyFormatted: formatUnits(totalSupplyBigInt, decimals),
+      holderBalanceRaw,
+      holderBalanceFormatted,
+    };
+  }
+
+  async lookupAddressTokens(
+    targetAddress: string,
+    connectedWallet?: string
+  ): Promise<TokenSearchResult> {
+    const checksum = getAddress(targetAddress.trim());
+    const provider = this.getRpcProvider();
+    const code = await provider.getCode(checksum);
+
+    if (code && code !== '0x') {
+      const token = await this.probeErc20WithProvider(provider, checksum, connectedWallet);
+      if (token) {
+        return { kind: 'contract', searchedAddress: checksum, tokens: [token] };
+      }
+    }
+
+    // Either a wallet address (EOA) or a contract holding ERC-20 tokens
+    try {
+      const res = await fetchJson<{ address: string; count: number; tokens: DiscoveredToken[] }>(
+        `${this.apiUrl}/tokens/holder/${encodeURIComponent(checksum)}`
+      );
+      return { kind: 'wallet', searchedAddress: checksum, tokens: res.tokens };
+    } catch {
+      const candidateSet = new Set<string>();
+      const paddedAddr = '0x000000000000000000000000' + checksum.slice(2).toLowerCase();
+
+      const [contractsRes, latestBlock] = await Promise.all([
+        this.getContracts().catch(() => []),
+        provider.getBlockNumber().catch(() => 0),
+      ]);
+      for (const c of contractsRes) {
+        if (c.address) candidateSet.add(c.address.toLowerCase());
+      }
+
+      const minBlock = Math.max(0, latestBlock - 40_000);
+      for (let toBlock = latestBlock; toBlock >= minBlock; toBlock -= 2000) {
+        const fromBlock = Math.max(minBlock, toBlock - 1999);
+        const logs = await provider
+          .getLogs({
+            fromBlock,
+            toBlock,
+            topics: [ERC20_TRANSFER_TOPIC0, null, paddedAddr],
+          })
+          .catch(() => []);
+        for (const l of logs) {
+          if (l.address) candidateSet.add(l.address.toLowerCase());
+        }
+        if (fromBlock === 0) break;
+      }
+
+      const probed = await Promise.all(
+        Array.from(candidateSet).map((addr) => this.probeErc20WithProvider(provider, addr, checksum))
+      );
+      const held = probed.filter(
+        (t): t is DiscoveredToken =>
+          t !== null && Boolean(t.holderBalanceRaw) && BigInt(t.holderBalanceRaw!) > 0n
+      );
+
+      if (code && code !== '0x' && held.length === 0) {
+        throw new Error('Smart contract found, but it does not expose ERC-20 token metadata (name / totalSupply).');
+      }
+      return { kind: 'wallet', searchedAddress: checksum, tokens: held };
+    }
+  }
+
+  async getAllCreatedTokens(ownerAddress: string): Promise<DiscoveredToken[]> {
+    try {
+      const res = await fetchJson<{ count: number; tokens: DiscoveredToken[] }>(
+        `${this.apiUrl}/tokens?owner=${encodeURIComponent(ownerAddress)}`
+      );
+      return res.tokens;
+    } catch {
+      // Fallback: scan contracts & ERC-20 Transfer logs directly via RPC + verified contracts
+      const provider = this.getRpcProvider();
+      const candidateSet = new Set<string>();
+
+      const [contractsRes, txsRes, latestBlock] = await Promise.all([
+        this.getContracts().catch(() => []),
+        this.getTransactions(50).catch(() => []),
+        provider.getBlockNumber().catch(() => 0),
+      ]);
+
+      for (const c of contractsRes) {
+        if (c.address) candidateSet.add(c.address.toLowerCase());
+      }
+      for (const tx of txsRes) {
+        if (tx.contract_address) candidateSet.add(tx.contract_address.toLowerCase());
+      }
+
+      // Scan Transfer logs in 2000-block chunks (up to last 40,000 blocks) within RPC limit
+      const minBlock = Math.max(0, latestBlock - 40_000);
+      for (let toBlock = latestBlock; toBlock >= minBlock; toBlock -= 2000) {
+        const fromBlock = Math.max(minBlock, toBlock - 1999);
+        const logs = await provider
+          .getLogs({
+            fromBlock,
+            toBlock,
+            topics: [ERC20_TRANSFER_TOPIC0],
+          })
+          .catch(() => []);
+        for (const l of logs) {
+          if (l.address) candidateSet.add(l.address.toLowerCase());
+        }
+        if (fromBlock === 0) break;
+      }
+
+      const probed = await Promise.all(
+        Array.from(candidateSet).map((addr) => this.probeErc20WithProvider(provider, addr))
+      );
+      return probed.filter((t): t is DiscoveredToken => t !== null);
+    }
   }
 }

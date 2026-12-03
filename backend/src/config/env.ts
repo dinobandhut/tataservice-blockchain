@@ -8,6 +8,10 @@ const EnvSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   CHAIN_ID: z.coerce.number().int().default(810161),
   TOTAL_SUPPLY_TATA: z.string().default('1000000000'),
+  OWNER_ADDRESS: z
+    .string()
+    .regex(/^0x[0-9a-fA-F]{40}$/)
+    .default('0x3f48248ffe235a5205d1d781fb6c852c71fc1556'),
   GETH_HTTP_RPC_URL: z.string().url().default('http://127.0.0.1:8545'),
   GETH_WS_RPC_URL: z.string().default('ws://127.0.0.1:8546'),
   LIGHTHOUSE_BEACON_API_URL: z.string().url().default('http://127.0.0.1:5052'),

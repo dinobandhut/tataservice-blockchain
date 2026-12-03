@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Boxes,
+  Coins,
   FileCode2,
   LayoutDashboard,
   ListOrdered,
@@ -38,6 +39,7 @@ import { ContractsView, ValidatorsView } from './components/ContractsAndValidato
 import { ConnectWalletModal } from './components/ConnectWalletModal';
 import { TokenTransferView } from './components/TokenTransferView';
 import { MiningView } from './components/MiningView';
+import { TokensView } from './components/TokensView';
 import { shortHash } from './components/Formatters';
 
 type ActiveRoute =
@@ -48,6 +50,7 @@ type ActiveRoute =
   | { view: 'tx'; hash: string }
   | { view: 'address'; address: string }
   | { view: 'contracts' }
+  | { view: 'tokens' }
   | { view: 'validators' }
   | { view: 'transfer'; recipient?: string }
   | { view: 'mining' };
@@ -181,13 +184,14 @@ export default function App() {
             </button>
           </div>
 
-          {/* Zone 2: 5 concise single-line nav links on desktop */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+          {/* Zone 2: Concise single-line nav links on desktop */}
+          <nav className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600">
             {(
               [
                 ['overview', 'Overview'],
                 ['blocks', 'Blocks'],
                 ['transactions', 'Transactions'],
+                ['tokens', 'Tokens'],
                 ['contracts', 'Contracts'],
                 ['validators', 'Validators'],
               ] as const
@@ -259,6 +263,7 @@ export default function App() {
                     ['overview', 'Overview', LayoutDashboard],
                     ['mining', 'Mine TATA', Pickaxe],
                     ['transfer', 'Send / Receive', ArrowLeftRight],
+                    ['tokens', 'Tokens / Coins', Coins],
                     ['blocks', 'Blocks', Boxes],
                     ['transactions', 'Transactions', ListOrdered],
                     ['contracts', 'Contracts', FileCode2],
@@ -531,6 +536,16 @@ export default function App() {
             onSwitchToTataChain={wallet.addOrSwitchTataChain}
             onRefreshWallet={() => wallet.refreshWalletInfo()}
             onSelectTx={(hash) => setRoute({ view: 'tx', hash })}
+            onSelectAddress={(addr) => setRoute({ view: 'address', address: addr })}
+          />
+        )}
+
+        {route.view === 'tokens' && (
+          <TokensView
+            apiUrl={apiUrl}
+            rpcUrl={rpcUrl}
+            walletAccount={wallet.account}
+            onOpenWalletModal={() => wallet.openModal()}
             onSelectAddress={(addr) => setRoute({ view: 'address', address: addr })}
           />
         )}

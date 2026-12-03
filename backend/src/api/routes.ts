@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { Interface, formatUnits, getAddress } from 'ethers';
 import { z } from 'zod';
 import { env } from '../config/env';
 import { query } from '../db/pool';
@@ -7,6 +8,139 @@ import { verifyAndStoreContract } from '../verifier/contractVerifier';
 
 const AddressParam = z.string().regex(/^0x[0-9a-fA-F]{40}$/, 'Invalid EVM address');
 const HashParam = z.string().regex(/^0x[0-9a-fA-F]{64}$/, 'Invalid 32-byte hash');
+
+const ERC20_IFACE = new Interface([
+  'function name() view returns (string)',
+  'function symbol() view returns (string)',
+  'function decimals() view returns (uint8)',
+  'function totalSupply() view returns (uint256)',
+  'function balanceOf(address owner) view returns (uint256)',
+]);
+
+const ERC20_BYTES32_IFACE = new Interface([
+  'function name() view returns (bytes32)',
+  'function symbol() view returns (bytes32)',
+]);
+
+const TRANSFER_TOPIC0 = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+function decodeBytes32Ascii(rawHex: string): string {
+  const clean = rawHex.replace(/^0x/, '');
+  let out = '';
+  for (let i = 0; i < clean.length; i += 2) {
+    const code = Number.parseInt(clean.slice(i, i + 2), 16);
+    if (code === 0) break;
+    if (code >= 32 && code <= 126) out += String.fromCharCode(code);
+  }
+  return out.trim();
+}
+
+async function callViewHex(to: string, data: string): Promise<string | null> {
+  try {
+    const res = await gethRpcCall<string>('eth_call', [{ to, data }, 'latest']);
+    if (!res || res === '0x') return null;
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+async function probeErc20Token(
+  address: string,
+  holderAddress?: string
+): Promise<{
+  address: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  totalSupplyRaw: string;
+  totalSupplyFormatted: string;
+  holderBalanceRaw?: string;
+  holderBalanceFormatted?: string;
+} | null> {
+  const code = await gethRpcCall<string>('eth_getCode', [address, 'latest']).catch(() => '0x');
+  if (!code || code === '0x') return null;
+
+  const [nameHex, symbolHex, decimalsHex, supplyHex, balHex] = await Promise.all([
+    callViewHex(address, ERC20_IFACE.encodeFunctionData('name')),
+    callViewHex(address, ERC20_IFACE.encodeFunctionData('symbol')),
+    callViewHex(address, ERC20_IFACE.encodeFunctionData('decimals')),
+    callViewHex(address, ERC20_IFACE.encodeFunctionData('totalSupply')),
+    holderAddress
+      ? callViewHex(address, ERC20_IFACE.encodeFunctionData('balanceOf', [holderAddress]))
+      : Promise.resolve(null),
+  ]);
+
+  if (!supplyHex) return null;
+
+  let totalSupplyBigInt: bigint;
+  try {
+    totalSupplyBigInt = BigInt(ERC20_IFACE.decodeFunctionResult('totalSupply', supplyHex)[0].toString());
+  } catch {
+    return null;
+  }
+
+  let name = '';
+  if (nameHex) {
+    try {
+      name = String(ERC20_IFACE.decodeFunctionResult('name', nameHex)[0]).trim();
+    } catch {
+      try {
+        name = decodeBytes32Ascii(String(ERC20_BYTES32_IFACE.decodeFunctionResult('name', nameHex)[0]));
+      } catch {
+        name = '';
+      }
+    }
+  }
+
+  let symbol = '';
+  if (symbolHex) {
+    try {
+      symbol = String(ERC20_IFACE.decodeFunctionResult('symbol', symbolHex)[0]).trim();
+    } catch {
+      try {
+        symbol = decodeBytes32Ascii(String(ERC20_BYTES32_IFACE.decodeFunctionResult('symbol', symbolHex)[0]));
+      } catch {
+        symbol = '';
+      }
+    }
+  }
+
+  if (!name && !symbol) return null;
+
+  let decimals = 18;
+  if (decimalsHex) {
+    try {
+      decimals = Number(ERC20_IFACE.decodeFunctionResult('decimals', decimalsHex)[0]);
+      if (!Number.isFinite(decimals) || decimals < 0 || decimals > 36) decimals = 18;
+    } catch {
+      decimals = 18;
+    }
+  }
+
+  let holderBalanceRaw: string | undefined;
+  let holderBalanceFormatted: string | undefined;
+  if (holderAddress && balHex) {
+    try {
+      const bal = BigInt(ERC20_IFACE.decodeFunctionResult('balanceOf', balHex)[0].toString());
+      holderBalanceRaw = bal.toString(10);
+      holderBalanceFormatted = formatUnits(bal, decimals);
+    } catch {
+      // ignore invalid balanceOf decode
+    }
+  }
+
+  return {
+    address: getAddress(address),
+    name: name || symbol || 'Unnamed Token',
+    symbol: symbol || 'TOKEN',
+    decimals,
+    totalSupplyRaw: totalSupplyBigInt.toString(10),
+    totalSupplyFormatted: formatUnits(totalSupplyBigInt, decimals),
+    holderBalanceRaw,
+    holderBalanceFormatted,
+  };
+}
 
 const VerifyContractSchema = z.object({
   address: AddressParam,
@@ -243,6 +377,91 @@ export function createExplorerRouter(): Router {
       const msg = err instanceof Error ? err.message : 'Contract verification failed';
       res.status(400).json({ error: msg });
     }
+  });
+
+  // Owner-restricted full registry of ERC-20 tokens created on TataService Blockchain
+  router.get('/tokens', async (req: Request, res: Response) => {
+    const requester = String(req.header('x-wallet-address') ?? req.query.owner ?? '').trim().toLowerCase();
+    if (!requester || requester !== env.OWNER_ADDRESS.toLowerCase()) {
+      res.status(403).json({
+        error: 'Owner wallet permission required to view all tokens created on the blockchain.',
+      });
+      return;
+    }
+
+    const candidatesRes = await query<{ addr: string }>(
+      `SELECT DISTINCT LOWER(addr) AS addr FROM (
+         SELECT address AS addr FROM addresses WHERE is_contract = TRUE
+         UNION
+         SELECT contract_address AS addr FROM transactions WHERE contract_address IS NOT NULL
+         UNION
+         SELECT address AS addr FROM verified_contracts
+         UNION
+         SELECT address AS addr FROM event_logs WHERE topic0 = $1
+       ) AS c
+       LIMIT 300`,
+      [TRANSFER_TOPIC0]
+    );
+
+    const probed = await Promise.all(
+      candidatesRes.rows.map((row) => probeErc20Token(row.addr))
+    );
+    const tokens = probed.filter((t): t is NonNullable<typeof t> => t !== null);
+
+    res.json({ count: tokens.length, tokens });
+  });
+
+  // Public wallet-address token holdings search (returns only tokens held by that specific wallet address)
+  router.get('/tokens/holder/:address', async (req: Request, res: Response) => {
+    const parsed = AddressParam.safeParse(req.params.address);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid wallet address' });
+      return;
+    }
+
+    const holderLower = parsed.data.toLowerCase();
+    const paddedTopic = '0x000000000000000000000000' + holderLower.slice(2);
+
+    const candidatesRes = await query<{ addr: string }>(
+      `SELECT DISTINCT LOWER(addr) AS addr FROM (
+         SELECT address AS addr FROM event_logs
+         WHERE topic0 = $1 AND (topic1 = $2 OR topic2 = $2)
+         UNION
+         SELECT address AS addr FROM verified_contracts
+       ) AS c
+       LIMIT 200`,
+      [TRANSFER_TOPIC0, paddedTopic]
+    );
+
+    const probed = await Promise.all(
+      candidatesRes.rows.map((row) => probeErc20Token(row.addr, holderLower))
+    );
+    const heldTokens = probed.filter(
+      (t): t is NonNullable<typeof t> =>
+        t !== null && Boolean(t.holderBalanceRaw) && BigInt(t.holderBalanceRaw!) > 0n
+    );
+
+    res.json({ address: getAddress(holderLower), count: heldTokens.length, tokens: heldTokens });
+  });
+
+  // Public single-contract ERC-20 token search by contract address
+  router.get('/tokens/:address', async (req: Request, res: Response) => {
+    const parsed = AddressParam.safeParse(req.params.address);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid token contract address' });
+      return;
+    }
+
+    const holderRaw = String(req.query.holder ?? '').trim();
+    const holder = /^0x[0-9a-fA-F]{40}$/.test(holderRaw) ? holderRaw.toLowerCase() : undefined;
+
+    const token = await probeErc20Token(parsed.data.toLowerCase(), holder);
+    if (!token) {
+      res.status(404).json({ error: 'No ERC-20 token contract found at this address' });
+      return;
+    }
+
+    res.json({ token });
   });
 
   router.get('/validators', async (_req: Request, res: Response) => {
