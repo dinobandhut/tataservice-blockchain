@@ -12,11 +12,14 @@ import {
 } from 'ethers';
 import {
   ArrowDownToLine,
+  Check,
+  Copy,
   Network,
   Pencil,
   Plus,
   RefreshCw,
   Rocket,
+  Share2,
   ShieldCheck,
   Trash2,
   Wallet,
@@ -395,6 +398,7 @@ interface ManagedValidatorItem {
 
 export function ValidatorsView({
   validators,
+  apiUrl,
   rpcUrl,
   walletAccount,
   activeProvider,
@@ -405,6 +409,7 @@ export function ValidatorsView({
   onRefreshWallet,
 }: {
   validators: ValidatorRecord[];
+  apiUrl: string;
   rpcUrl: string;
   walletAccount: string | null;
   activeProvider: EthereumProvider | null;
@@ -414,13 +419,14 @@ export function ValidatorsView({
   onSwitchToTataChain: () => Promise<void>;
   onRefreshWallet: () => Promise<void>;
 }) {
-  const effectiveRpcUrl = (() => {
-    if (typeof window === 'undefined') return rpcUrl;
+  const { effectiveApiUrl, effectiveRpcUrl } = (() => {
+    if (typeof window === 'undefined') return { effectiveApiUrl: apiUrl, effectiveRpcUrl: rpcUrl };
     const host = window.location.hostname.toLowerCase();
-    if ((host.endsWith('.run.app') || host === 'localhost' || host === '127.0.0.1') && rpcUrl.includes(host)) {
-      return 'https://rpctata.duckdns.org/rpc';
-    }
-    return rpcUrl;
+    const isPreviewHost = host.endsWith('.run.app') || host === 'localhost' || host === '127.0.0.1';
+    return {
+      effectiveApiUrl: isPreviewHost && apiUrl.includes(host) ? 'https://exploretata.duckdns.org/api/v1' : apiUrl,
+      effectiveRpcUrl: isPreviewHost && rpcUrl.includes(host) ? 'https://rpctata.duckdns.org/rpc' : rpcUrl,
+    };
   })();
 
   // Owner-only Validator Manager state
@@ -469,6 +475,8 @@ export function ValidatorsView({
   const [vaultFundReserve, setVaultFundReserve] = useState('500');
   const [vaultBusy, setVaultBusy] = useState(false);
   const [vaultMsg, setVaultMsg] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(null);
+  const [discoveringVault, setDiscoveringVault] = useState(false);
+  const [copiedVaultText, setCopiedVaultText] = useState<'addr' | 'link' | null>(null);
 
   const isChainOwner =
     Boolean(walletAccount) && walletAccount!.toLowerCase() === TATA_CHAIN_CONFIG.ownerAddress.toLowerCase();
@@ -783,9 +791,29 @@ export function ValidatorsView({
   );
 
   useEffect(() => {
-    if (delegationAddr && isAddress(delegationAddr)) {
-      void loadDelegationVaultOverview(delegationAddr);
-    }
+    let active = true;
+    const initVault = async () => {
+      if (delegationAddr && isAddress(delegationAddr)) {
+        await loadDelegationVaultOverview(delegationAddr);
+        return;
+      }
+      setDiscoveringVault(true);
+      try {
+        const client = new TataExplorerClient(effectiveApiUrl, effectiveRpcUrl);
+        const found = await client.discoverDelegationVault(TATA_CHAIN_CONFIG.ownerAddress);
+        if (active && found) {
+          saveDelegationAddress(found);
+          setDelegationAddr(found);
+          await loadDelegationVaultOverview(found);
+        }
+      } finally {
+        if (active) setDiscoveringVault(false);
+      }
+    };
+    void initVault();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleDeployDelegationVault = async () => {
@@ -1396,27 +1424,83 @@ export function ValidatorsView({
         <div className="flex flex-wrap gap-3 items-end">
           <div className="flex-1 min-w-[240px]">
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              TataValidatorDelegation Contract Address
+              TataValidatorDelegation Contract Address{' '}
+              {discoveringVault && (
+                <span className="font-normal text-slate-500">(Auto-detecting on-chain vault...)</span>
+              )}
             </label>
             <input
               type="text"
               value={delegationAddr}
               onChange={(e) => setDelegationAddr(e.target.value)}
               className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
-              placeholder="0x... (Deploy below as owner or load existing delegation vault)"
+              placeholder={
+                isChainOwner
+                  ? '0x... (Deploy below in 1 click or paste existing vault address)'
+                  : 'Auto-detected once deployed by owner (or paste 0x...)'
+              }
             />
           </div>
-          <button
-            type="button"
-            disabled={!delegationAddr.trim()}
-            onClick={() => {
-              setVaultMsg(null);
-              void loadDelegationVaultOverview();
-            }}
-            className="px-4 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 border border-slate-300 rounded-md"
-          >
-            Load Vault
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={!delegationAddr.trim()}
+              onClick={() => {
+                setVaultMsg(null);
+                void loadDelegationVaultOverview();
+              }}
+              className="px-4 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 border border-slate-300 rounded-md"
+            >
+              Load Vault
+            </button>
+            {delegationAddr && isAddress(delegationAddr) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(delegationAddr);
+                    setCopiedVaultText('addr');
+                    setTimeout(() => setCopiedVaultText(null), 2000);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md whitespace-nowrap"
+                >
+                  {copiedVaultText === 'addr' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-700" />
+                      <span className="text-emerald-700">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const shareUrl = `${window.location.origin}/?delegation=${delegationAddr}`;
+                    void navigator.clipboard?.writeText(shareUrl);
+                    setCopiedVaultText('link');
+                    setTimeout(() => setCopiedVaultText(null), 2000);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md whitespace-nowrap"
+                >
+                  {copiedVaultText === 'link' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-700" />
+                      <span className="text-emerald-700">Link Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Share Link</span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         {isChainOwner && (

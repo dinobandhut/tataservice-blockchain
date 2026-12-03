@@ -464,6 +464,57 @@ export function createExplorerRouter(): Router {
     res.json({ token });
   });
 
+  // Public auto-discovery of the official owner-deployed TataValidatorDelegation contract
+  router.get('/delegation-vault', async (_req: Request, res: Response) => {
+    const ownerLower = env.OWNER_ADDRESS.toLowerCase();
+    const deployedRes = await query<{ contract_address: string }>(
+      `SELECT contract_address
+       FROM transactions
+       WHERE from_address = $1
+         AND contract_address IS NOT NULL
+         AND status = 1
+       ORDER BY block_number DESC, tx_index DESC
+       LIMIT 25`,
+      [ownerLower]
+    );
+
+    const vaultIface = new Interface([
+      'function owner() view returns (address)',
+      'function aprBps() view returns (uint256)',
+      'function renewalTermSeconds() view returns (uint256)',
+      'function rewardReserveWei() view returns (uint256)',
+    ]);
+
+    for (const row of deployedRes.rows) {
+      const addr = row.contract_address;
+      const [ownerHex, aprHex, termHex, reserveHex] = await Promise.all([
+        callViewHex(addr, vaultIface.encodeFunctionData('owner')),
+        callViewHex(addr, vaultIface.encodeFunctionData('aprBps')),
+        callViewHex(addr, vaultIface.encodeFunctionData('renewalTermSeconds')),
+        callViewHex(addr, vaultIface.encodeFunctionData('rewardReserveWei')),
+      ]);
+
+      if (ownerHex && aprHex && termHex && reserveHex) {
+        try {
+          const contractOwner = String(vaultIface.decodeFunctionResult('owner', ownerHex)[0]).toLowerCase();
+          if (contractOwner === ownerLower) {
+            res.json({
+              address: getAddress(addr),
+              owner: getAddress(contractOwner),
+              aprBps: Number(vaultIface.decodeFunctionResult('aprBps', aprHex)[0]),
+              rewardReserveWei: String(vaultIface.decodeFunctionResult('rewardReserveWei', reserveHex)[0]),
+            });
+            return;
+          }
+        } catch {
+          // Not a TataValidatorDelegation contract; check next candidate
+        }
+      }
+    }
+
+    res.json({ address: null });
+  });
+
   router.get('/validators', async (_req: Request, res: Response) => {
     const result = await query(
       `SELECT validator_index, pubkey, withdrawal_credentials, effective_balance_gwei,

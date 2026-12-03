@@ -712,4 +712,59 @@ export class TataExplorerClient {
       return probed.filter((t): t is DiscoveredToken => t !== null);
     }
   }
+
+  async discoverDelegationVault(ownerAddress: string): Promise<string | null> {
+    try {
+      const res = await fetchJson<{ address: string | null }>(`${this.apiUrl}/delegation-vault`);
+      if (res.address) return getAddress(res.address);
+    } catch {
+      // Backend may not expose /delegation-vault yet; fall back to direct tx/log scan
+    }
+
+    const provider = this.getRpcProvider();
+    const ownerLower = ownerAddress.toLowerCase();
+    const vaultIface = new Interface([
+      'function owner() view returns (address)',
+      'function aprBps() view returns (uint256)',
+      'function renewalTermSeconds() view returns (uint256)',
+      'function rewardReserveWei() view returns (uint256)',
+    ]);
+
+    const isMatchingVault = async (addr: string): Promise<boolean> => {
+      try {
+        const checksum = getAddress(addr);
+        const [ownerHex, aprHex, termHex, reserveHex] = await Promise.all([
+          provider.call({ to: checksum, data: vaultIface.encodeFunctionData('owner') }),
+          provider.call({ to: checksum, data: vaultIface.encodeFunctionData('aprBps') }),
+          provider.call({ to: checksum, data: vaultIface.encodeFunctionData('renewalTermSeconds') }),
+          provider.call({ to: checksum, data: vaultIface.encodeFunctionData('rewardReserveWei') }),
+        ]);
+        const contractOwner = String(vaultIface.decodeFunctionResult('owner', ownerHex)[0]).toLowerCase();
+        vaultIface.decodeFunctionResult('aprBps', aprHex);
+        vaultIface.decodeFunctionResult('renewalTermSeconds', termHex);
+        vaultIface.decodeFunctionResult('rewardReserveWei', reserveHex);
+        return contractOwner === ownerLower;
+      } catch {
+        return false;
+      }
+    };
+
+    try {
+      const ownerDetail = await this.getAddressDetail(ownerLower);
+      const deployTxs = (ownerDetail.transactions ?? []).filter(
+        (tx) => tx.from_address?.toLowerCase() === ownerLower && !tx.to_address && tx.status === 1
+      );
+      for (const tx of deployTxs) {
+        const receipt = await provider.getTransactionReceipt(tx.hash).catch(() => null);
+        if (receipt?.contractAddress && (await isMatchingVault(receipt.contractAddress))) {
+          return getAddress(receipt.contractAddress);
+        }
+      }
+    } catch {
+      // ignore address lookup failure
+    }
+
+    return null;
+  }
 }
+

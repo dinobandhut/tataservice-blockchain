@@ -61,6 +61,9 @@ function getInitialRoute(): ActiveRoute {
     if (params.get('miner')) {
       return { view: 'mining' };
     }
+    if (params.get('delegation')) {
+      return { view: 'validators' };
+    }
   }
   return { view: 'overview' };
 }
@@ -495,6 +498,7 @@ export default function App() {
         {route.view === 'validators' && (
           <ValidatorsView
             validators={validators}
+            apiUrl={apiUrl}
             rpcUrl={rpcUrl}
             walletAccount={wallet.account}
             activeProvider={wallet.activeProvider}
